@@ -1,0 +1,20 @@
+# System files
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Data (Optional: if data is huge, exclude it, but for Streamlit Cloud you usually need small data committed)
+# If data files are large (>100MB), they can't go to GitHub easily.
+# Assuming csv files in data/standardized are small enough.
+
+# IDE
+.idea/
+.vscode/
+.obsidian/
