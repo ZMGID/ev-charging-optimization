@@ -50,8 +50,17 @@ def standardize_data():
     can_table['candidate_id'] = range(len(can_table)) # Integer ID 0..M
     can_table.rename(columns={'lon': 'longitude', 'lat': 'latitude', 'type': 'poi_type', 'name': 'description'}, inplace=True)
     
-    can_table['fixed_cost'] = config.FIXED_COST
-    can_table['charger_cost'] = config.VAR_COST_PER_PILE
+    # Calculate derived costs
+    # Fixed Cost per Station = HV Package (站内高压侧) + Grid Access (站外接入电缆 * 距离)
+    calculated_fixed_cost = config.HV_PACKAGE_COST_PER_STATION + (config.AVG_GRID_DISTANCE * config.CABLE_COST_PER_METER)
+    
+    # Variable Cost per Pile = (Equipment + Civil) - Subsidy
+    # Subsidy is 300 Yuan/kW * 120kW = 36000
+    construction_subsidy = config.SUBSIDY_BUILD_CITY * config.AVG_POWER_PER_PILE
+    calculated_charger_cost = config.CHARGER_COST_PER_PILE + config.CIVIL_COST_PER_PILE - construction_subsidy
+    
+    can_table['fixed_cost'] = calculated_fixed_cost
+    can_table['charger_cost'] = calculated_charger_cost
     can_table['max_chargers'] = config.MAX_PILES_PER_STATION
     
     candidate_final = can_table[['candidate_id', 'longitude', 'latitude', 'poi_type', 'description', 'fixed_cost', 'charger_cost', 'max_chargers']]

@@ -25,12 +25,13 @@ def load_data():
         # Optimization Results
         df_res = pd.read_csv('results/pareto_solutions.csv')
         df_res['Solution_ID'] = df_res.index
-        
+        df_res['Z1_Cost_Wan'] = df_res['Z1_Cost_RMB'] / 1e4  # 年化(保留作对照)
+
         # Base Data
         df_demand = pd.read_csv('data/standardized/Do_demand_table.csv')
         df_candidate = pd.read_csv('data/standardized/Cj_candidate_table.csv')
         df_od = pd.read_csv('data/standardized/Dij_od_table.csv')
-        
+
         return df_res, df_demand, df_candidate, df_od
     except FileNotFoundError as e:
         st.error(f"Data file not found: {e}")
@@ -48,24 +49,56 @@ def get_model_instance():
 
 model_instance = get_model_instance()
 
+# 预计算每个 Pareto 解的"一次性投资"等指标(用于直观展示)
+@st.cache_data
+def enrich_with_capex(_model, df):
+    x_cols = [c for c in df.columns if c.startswith('x_')]
+    c_cols = [c for c in df.columns if c.startswith('c_')]
+    rows = []
+    for _, r in df.iterrows():
+        x_vec = r[x_cols].values.astype(int)
+        c_vec = r[c_cols].values.astype(int)
+        d = _model.evaluate_detailed(x_vec, c_vec) or {}
+        rows.append({
+            'Solution_ID': r['Solution_ID'],
+            'Capex_Total_Wan':   d.get('capex_total', 0) / 1e4,
+            'Capex_Subsidy_Wan': d.get('subsidy_total', 0) / 1e4,
+            'Capex_Net_Wan':     d.get('capex_net', 0) / 1e4,
+            'Opex_Maint_Wan_Yr': d.get('opex_maint_annual', 0) / 1e4,
+            'Avg_Wait_Min':      d.get('avg_wait_time_minutes', 0),
+            'Avg_Travel_Min':    d.get('avg_travel_time_minutes', 0),
+        })
+    return pd.DataFrame(rows)
+
+df_capex = enrich_with_capex(model_instance, df_res)
+df_res = df_res.merge(df_capex, on='Solution_ID')
+
 # --- 2. Sidebar Controls ---
 st.sidebar.header("控制面板")
 
-# Pareto Filtering (Optional)
-cost_range = st.sidebar.slider("最大建设成本过滤 (RMB)", 
-                               min_value=float(df_res['Z1_Cost_RMB'].min()), 
-                               max_value=float(df_res['Z1_Cost_RMB'].max()), 
-                               value=float(df_res['Z1_Cost_RMB'].max()))
-                               
-df_filtered = df_res[df_res['Z1_Cost_RMB'] <= cost_range]
+# Pareto Filtering (按一次性净投资过滤)
+cost_min_wan = float(df_res['Capex_Net_Wan'].min())
+cost_max_wan = float(df_res['Capex_Net_Wan'].max())
+cost_range_wan = st.sidebar.slider("按预算筛选(一次性净投资上限,万元)",
+                                   min_value=cost_min_wan,
+                                   max_value=cost_max_wan,
+                                   value=cost_max_wan,
+                                   step=10.0,
+                                   format="%.0f")
+
+df_filtered = df_res[df_res['Capex_Net_Wan'] <= cost_range_wan]
 
 st.sidebar.markdown(f"**当前可选方案数**: {len(df_filtered)} / {len(df_res)}")
 
 # Solution Selection
 selected_sol_id = st.sidebar.selectbox(
-    "选择展示方案", 
+    "选择展示方案",
     df_filtered['Solution_ID'].values,
-    format_func=lambda x: f"方案 #{x} (成本: {df_filtered[df_filtered.Solution_ID==x]['Z1_Cost_RMB'].values[0]/1e6:.2f}M, 时间: {df_filtered[df_filtered.Solution_ID==x]['Z2_Time_Hours'].values[0]/1000:.1f}k h)"
+    format_func=lambda x: (
+        f"方案 #{x} ("
+        f"投资 {df_filtered[df_filtered.Solution_ID==x]['Capex_Net_Wan'].values[0]:.0f} 万, "
+        f"时间 {df_filtered[df_filtered.Solution_ID==x]['Z2_Time_Hours'].values[0]/1000:.1f}k h)"
+    )
 )
 
 # Get selected solution row
@@ -79,66 +112,75 @@ with col1:
     
     # Plot using Plotly
     fig = px.scatter(
-        df_res, 
-        x="Z1_Cost_RMB", 
-        y="Z2_Time_Hours", 
-        hover_data=["Solution_ID"],
-        color="Z1_Cost_RMB",
+        df_res,
+        x="Capex_Net_Wan",
+        y="Z2_Time_Hours",
+        hover_data=["Solution_ID", "Capex_Total_Wan", "Capex_Subsidy_Wan"],
+        color="Capex_Net_Wan",
         color_continuous_scale="Viridis_r",
-        labels={"Z1_Cost_RMB": "经济成本 (RMB)", "Z2_Time_Hours": "时间成本 (小时)"},
-        title="经济成本 vs 时间成本"
+        labels={
+            "Capex_Net_Wan": "一次性净投资 (万元)",
+            "Z2_Time_Hours": "时间成本 (小时/天)",
+            "Capex_Total_Wan": "总投资(万元)",
+            "Capex_Subsidy_Wan": "建设补贴(万元)",
+        },
+        title="一次性投资 vs 用户时间成本"
     )
-    
+
     # Highlight selected point
     fig.add_scatter(
-        x=[sol_row['Z1_Cost_RMB']], 
-        y=[sol_row['Z2_Time_Hours']], 
-        mode='markers', 
+        x=[sol_row['Capex_Net_Wan']],
+        y=[sol_row['Z2_Time_Hours']],
+        mode='markers',
         marker=dict(size=15, color='red', symbol='star'),
         name='当前选中'
     )
-    
+
     st.plotly_chart(fig, use_container_width=True)
-    
+
     st.info("""
     **坐标轴说明**:
-    - **X轴 (成本)**: 建设成本 + 设备成本 (越小越好)。
-    - **Y轴 (时间)**: 全市用户每日总排队时间 + 总行驶时间 (越小越好)。
+    - **X 轴 (一次性净投资)**: 总建设投资 (土地 + 电网接入 + 设备 + 土建) − 政府建设补贴。单位:万元。
+    - **Y 轴 (用户时间成本)**: 全市每日总排队时间 + 总行驶时间(M/M/c 排队模型)。单位:小时/天。
+    - 电费 / 维护费 / 用户充电服务费均不计入此处(项目设施成本视角)。
     """)
 
 with col2:
     st.subheader("🗺️ 选址网络可视化")
     
-    # Metrics
-    m1, m2, m3, m4 = st.columns(4)
-    
+    # Metrics — 第一行 KPI
+    m0, m1, m2, m3, m4 = st.columns(5)
+
     # Extract Decision Variables
     x_cols = [c for c in df_res.columns if c.startswith('x_')]
     c_cols = [c for c in df_res.columns if c.startswith('c_')]
-    
+
     # Parse vector
     x_vec = sol_row[x_cols].values.astype(int)
     c_vec = sol_row[c_cols].values.astype(int)
-    
+
     # Calculate detailed metrics
     detailed_metrics = model_instance.evaluate_detailed(x_vec, c_vec)
     avg_wait_min = detailed_metrics['avg_wait_time_minutes'] if detailed_metrics else 0
-    
-    n_stations = np.sum(x_vec)
-    n_piles = np.sum(c_vec) # Note: Limit is roughly checked here, but detailed_metrics has repaired C
-    # Ideally use repaired C for consistency if available in DF? 
-    # The DF stores "raw" genetic output, but let's trust sol_row.
-    # Actually, evaluate_detailed returns repaired_c. Let's use that for accurate pile count display?
-    # But sol_row is what is saved. Let's stick to saved for consistency, or update based on repair.
-    # To avoid confusion, let's keep n_stations/n_piles from sol_row, 
-    # but average wait time from detailed calc (which includes repair).
-    
+
+    n_stations = int(np.sum(x_vec))
+    n_piles = int(np.sum(c_vec))
     avg_piles = n_piles / n_stations if n_stations > 0 else 0
-    
+
+    m0.metric("一次性净投资", f"{sol_row['Capex_Net_Wan']:.0f} 万元",
+              help=f"总投资 {sol_row['Capex_Total_Wan']:.0f} 万 − 建设补贴 {sol_row['Capex_Subsidy_Wan']:.0f} 万")
     m1.metric("建设站数", f"{n_stations}")
     m2.metric("总充电桩数", f"{n_piles}")
     m3.metric("平均单站桩数", f"{avg_piles:.1f}")
     m4.metric("平均排队时间", f"{avg_wait_min:.1f} 分钟")
+
+    # Metrics — 第二行 (附加财务/运营信息)
+    m5, m6, m7, m8 = st.columns(4)
+    m5.metric("总建设投资(含补贴前)", f"{sol_row['Capex_Total_Wan']:.0f} 万元")
+    m6.metric("政府补贴", f"-{sol_row['Capex_Subsidy_Wan']:.0f} 万元")
+    m7.metric("年维护费 OPEX", f"{sol_row['Opex_Maint_Wan_Yr']:.1f} 万元/年")
+    m8.metric("等效年化成本", f"{sol_row['Z1_Cost_Wan']:.0f} 万元/年",
+              help="按 r=8%、n=10 年 CRF 折算的 LCC 年化口径(论文 Z1)")
     
     # --- Map Construction ---
     # Center map

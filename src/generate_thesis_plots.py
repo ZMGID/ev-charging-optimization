@@ -6,9 +6,47 @@ from scipy.spatial import Voronoi, voronoi_plot_2d
 import seaborn as sns
 import os
 import sys
+import requests
+from PIL import Image
+from io import BytesIO
 
-# Add parent directory to path to import config if needed (though we use raw data mostly)
+# Add parent directory to path to import config
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+try:
+    import config
+except ImportError:
+    class Config:
+        AMAP_KEY = "0f284c2ac389ac374716f0dc82385f85" 
+    config = Config()
+
+def fetch_static_map(lon_min, lat_min, lon_max, lat_max, zoom=13):
+    """
+    Fetch a static map from Amap API that roughly covers the bounding box.
+    """
+    lon_center = (lon_min + lon_max) / 2
+    lat_center = (lat_min + lat_max) / 2
+    
+    url = "https://restapi.amap.com/v3/staticmap"
+    params = {
+        'location': f"{lon_center},{lat_center}",
+        'zoom': zoom,
+        'size': "1024*1024",
+        'scale': 2,
+        'key': config.AMAP_KEY
+    }
+    
+    print(f"Fetching base map from Amap (Center: {lon_center:.4f}, {lat_center:.4f}, Zoom: {zoom})...")
+    try:
+        response = requests.get(url, params=params, timeout=10)
+        if response.status_code == 200:
+            return Image.open(BytesIO(response.content))
+        else:
+            print(f"Failed to fetch map: {response.status_code}")
+            return None
+    except Exception as e:
+        print(f"Map fetch error: {e}")
+        return None
 
 # Configuration
 DATA_RAW_DIR = 'data/raw'
@@ -123,64 +161,100 @@ def plot_spatial_thinning():
 from scipy.interpolate import griddata
 
 def plot_od_heatmap():
-    print("Generating Figure 3-3: Accessibility Heatmap...")
+    print("Generating Figure 3-4: Premium Accessibility Heatmap...")
     
     try:
         df_dem = pd.read_csv(os.path.join(DATA_PROC_DIR, 'demand_points.csv'))
         df_od = pd.read_csv(os.path.join(DATA_PROC_DIR, 'od_matrix.csv'))
-        df_can = pd.read_csv(os.path.join(DATA_PROC_DIR, 'candidate_sites.csv')) # For context
+        df_can = pd.read_csv(os.path.join(DATA_PROC_DIR, 'candidate_sites.csv'))
     except FileNotFoundError:
         print("Data not found for Heatmap.")
         return
 
-    # 1. Calculate Metric: Min time to nearest station for each Demand Point
-    # Group by Demand_ID, get min Duration
+    # 1. Calculate Metric
     df_access = df_od.groupby('Demand_ID')['Duration'].min().reset_index()
-    df_access['min_time_min'] = df_access['Duration'] / 60.0 # Convert to minutes
-    
-    # Merge back to get lon/lat
+    df_access['min_time_min'] = df_access['Duration'] / 60.0
     df_merged = pd.merge(df_dem, df_access, left_on='id', right_on='Demand_ID', how='left')
-    
-    # Fill NaN (unreachable) with a high value or max observed
     max_val = df_merged['min_time_min'].max()
-    df_merged['min_time_min'] = df_merged['min_time_min'].fillna(max_val * 1.2)
+    df_merged['min_time_min'] = df_merged['min_time_min'].fillna(15.0) # Assume 15m for unreachables
 
-    # 2. Interpolate to Grid
+    # 2. Setup Precise Bounds (as requested)
+    lon_min, lon_max = 126.525, 126.58
+    lat_min, lat_max = 43.82, 43.855
+
+    # 3. Interpolate (High resolution for smooth look)
     x = df_merged['lon'].values
     y = df_merged['lat'].values
     z = df_merged['min_time_min'].values
 
-    # Creates grid
-    grid_x, grid_y = np.mgrid[x.min():x.max():100j, y.min():y.max():100j]
-    
-    # Interpolate
+    # Use 500j for ultra-smooth contours
+    grid_x, grid_y = np.mgrid[lon_min:lon_max:500j, lat_min:lat_max:500j]
     grid_z = griddata((x, y), z, (grid_x, grid_y), method='cubic')
 
-    fig, ax = plt.subplots(figsize=(10, 8))
-
-    # 3. Plot Contour/Heatmap
-    # Levels: 0-5 min (Great), 5-10 (Good), 10-20 (Fair), >20 (Poor)
-    # 3. Plot Contour/Heatmap
-    # Levels: Focus on 0-15 for more contrast
-    levels = np.linspace(0, 15, 20)
-    contour = ax.contourf(grid_x, grid_y, grid_z, levels=levels, cmap='RdYlGn_r', alpha=0.9, extend='both')
+    # Create a "Rounded" Boundary Mask
+    # We only show the heatmap within a certain distance of actual demand points
+    from scipy.spatial import cKDTree
+    tree = cKDTree(np.column_stack([x, y]))
+    # Query distances for all points in the grid
+    dists, _ = tree.query(np.column_stack([grid_x.ravel(), grid_y.ravel()]))
+    dists = dists.reshape(grid_x.shape)
     
-    # Colorbar
-    cbar = fig.colorbar(contour, ax=ax, label='最近充电站到达时间 (分钟)')
-    
-    # 4. Overlay Points for context
-    ax.scatter(df_dem['lon'], df_dem['lat'], c='black', s=30, alpha=0.6, label='需求点')
-    ax.scatter(df_can['lon'], df_can['lat'], c='white', edgecolors='black', s=150, marker='*', linewidth=1.5, label='候选站')
+    # Threshold: ~0.008 degrees (~800 meters) creates a nice rounded "envelope"
+    mask = dists > 0.008
+    grid_z[mask] = np.nan
 
-    # Styling
-    ax.set_title("区域充电可达性热力图 (基于实际路况耗时)", fontsize=14, pad=15)
-    ax.set_xlabel("经度")
-    ax.set_ylabel("纬度")
-    ax.legend(loc='upper right')
-    ax.grid(True, linestyle='--', alpha=0.3)
+    # Figure Setup: Square figure
+    fig, ax = plt.subplots(figsize=(25, 25))
+    
+    # Force the plotting area (axes) to be a perfect square
+    ax.set_box_aspect(1)
+
+    # 4. Basemap
+    basemap = fetch_static_map(lon_min, lat_min, lon_max, lat_max, zoom=14)
+    if basemap:
+        center_lon = (lon_min + lon_max) / 2
+        center_lat = (lat_min + lat_max) / 2
+        span_lon = 360 / (2**14) * 4
+        span_lat = span_lon * np.cos(np.radians(center_lat))
+        extent = [center_lon - span_lon/2, center_lon + span_lon/2,
+                  center_lat - span_lat/2, center_lat + span_lat/2]
+        ax.imshow(basemap, extent=extent, aspect='auto', alpha=1.0)
+    
+    # 5. Plot Heatmap (Semi-transparent with refined levels)
+    # Range adjusted to 0-12m as requested
+    levels = np.linspace(0, 12, 41) # High granularity
+    contourf = ax.contourf(grid_x, grid_y, grid_z, levels=levels, cmap='RdYlGn_r', alpha=0.55, extend='both')
+    
+    # Add subtle contour lines for "organic" feel (3, 6, 9 min)
+    contour = ax.contour(grid_x, grid_y, grid_z, levels=[3, 6, 9], colors='black', linewidths=0.8, alpha=0.3)
+    plt.clabel(contour, inline=1, fontsize=12, fmt='%1.0f min')
+    
+    # Colorbar Refinement
+    cbar = fig.colorbar(contourf, ax=ax, shrink=0.6, pad=0.03)
+    cbar.set_label('最近充电站耗时 (分钟)', fontsize=24, labelpad=20)
+    cbar.ax.tick_params(labelsize=20)
+    
+    # 6. Premium Overlay Points
+    # Demand points: Small dots with white border
+    ax.scatter(df_dem['lon'], df_dem['lat'], c='#2c3e50', s=120, edgecolors='white', linewidth=1.5, alpha=0.8, label='人口/充电需求聚类点', zorder=5)
+    
+    # Candidate sites: Large gold stars
+    ax.scatter(df_can['lon'], df_can['lat'], c='#f1c40f', s=600, marker='*', edgecolors='black', linewidth=2.0, label='初选候选充电站址', zorder=6)
+
+    # Styling (No title, fits in caption better)
+    ax.set_xlabel("经度 (Longitude)", fontsize=22)
+    ax.set_ylabel("纬度 (Latitude)", fontsize=22)
+    ax.tick_params(axis='both', which='major', labelsize=18)
+    
+    # Professional legend
+    ax.legend(loc='upper right', fontsize=20, frameon=True, shadow=True, borderpad=1)
+    
+    if basemap:
+        ax.set_xlim(lon_min, lon_max)
+        ax.set_ylim(lat_min, lat_max)
 
     plt.tight_layout()
-    plt.savefig(os.path.join(IMG_OUTPUT_DIR, 'od_accessibility_heatmap.png'))
+    plt.savefig(os.path.join(IMG_OUTPUT_DIR, 'od_accessibility_heatmap.png'), dpi=150) # 150 DPI for 25x25 is huge
     plt.close()
     print("Saved od_accessibility_heatmap.png")
 

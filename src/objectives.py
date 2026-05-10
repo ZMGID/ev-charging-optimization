@@ -60,56 +60,15 @@ class OptimizationModel:
         total_capex_annualized = 0
         total_opex_annual = 0
         total_subsidy_annual = 0
-        
+
         open_indices = np.where(decision_x == 1)[0]
-        
+
         # Basic validation: if no stations are open, return a huge penalty
         if len(open_indices) == 0:
             return 1e15, 1e15
-        
-        for idx in open_indices:
-            n_piles = decision_c[idx]
-            
-            # Constraint Penalty: if x=1 but c=0, heavy penalty
-            if n_piles <= 0:
-                return 1e15, 1e15
-            
-            # --- CAPEX ---
-            # Land Cost
-            # Simplified: Use Commercial price for now or look up type if available in df
-            # For robustness, we assume Commercial for city areas.
-            # Land Area = n_piles * Area_per_pile (assuming layout matches pile count)
-            land_cost = n_piles * config.LAND_AREA_PER_PILE * config.LAND_COST_COMMERCIAL
-            
-            # Grid Access Cost (Cable + Transformer)
-            # Assuming average cable distance
-            grid_cost = config.BOX_TRANSFORMER_COST + config.AVG_GRID_DISTANCE * config.CABLE_COST_PER_METER
-            
-            # Equipment Cost (Piles)
-            equip_cost = n_piles * config.CHARGER_COST_PER_PILE
-            
-            # Civil Cost (Shelter/Foundation)
-            civil_cost = n_piles * config.CIVIL_COST_PER_PILE
-            
-            initial_investment = land_cost + grid_cost + equip_cost + civil_cost
-            total_capex_annualized += initial_investment * crf
-            
-            # --- OPEX ---
-            # Maintenance (Snow removal etc)
-            maint_cost = equip_cost * config.MAINTENANCE_RATE
-            total_opex_annual += maint_cost
-            
-            # Electricity Cost (calculated below based on demand)
-            
-            # --- Subsidy ---
-            # Construction Subsidy (limit 50% of equipment)
-            sub_build = min(n_piles * config.AVG_POWER_PER_PILE * config.SUBSIDY_BUILD_CITY, 0.5 * equip_cost)
-            
-            # Annualize build subsidy
-            total_subsidy_annual += sub_build * crf
-            
+
         # ... Demand Assignment & Z2 Calculation ...
-        # (Same logic as before, but accumulating electricity cost and operation subsidy)
+        # (CAPEX/OPEX/Subsidy 仅在 Heuristic Repair 之后累加一次,避免重复计提)
         
         total_travel_time = 0
         total_wait_time = 0
@@ -164,13 +123,13 @@ class OptimizationModel:
         # 3. Calculate Objectives with Repaired Decision
         for idx in open_indices:
             n_piles = decision_c[idx]
-            
+
             # --- CAPEX ---
-            # Land Cost
-            land_cost = n_piles * config.LAND_AREA_PER_PILE * config.LAND_COST_COMMERCIAL
-            
-            # Grid Access Cost
-            grid_cost = config.BOX_TRANSFORMER_COST + config.AVG_GRID_DISTANCE * config.CABLE_COST_PER_METER
+            # Land Cost (公用设施用地,参照工矿仓储基准价)
+            land_cost = n_piles * config.LAND_AREA_PER_PILE * config.LAND_COST_PUBLIC_FACILITY
+
+            # Grid Access Cost (站内 HV 总包 + 站外接入电缆)
+            grid_cost = config.HV_PACKAGE_COST_PER_STATION + config.AVG_GRID_DISTANCE * config.CABLE_COST_PER_METER
             
             # Equipment Cost
             equip_cost = n_piles * config.CHARGER_COST_PER_PILE
@@ -192,24 +151,20 @@ class OptimizationModel:
         # 4. Z2 Calculation (Time Cost)
         total_travel_time = 0
         total_wait_time = 0
-        total_energy_kwh = 0 
-        
+
         # Second Pass for Times (could optimize to single pass if careful)
         for i in range(self.n_demands):
-            d_vec = self.dist_matrix[i, :] 
+            d_vec = self.dist_matrix[i, :]
             d_open = d_vec[open_indices]
-            
+
             closest_local_idx = np.argmin(d_open)
             closest_global_idx = open_indices[closest_local_idx]
             time_min = self.time_matrix[i, closest_global_idx]
-            
+
             arrival_rate = self.lambdas[i]
-            
-            cars_per_day = arrival_rate * 24 
+
+            cars_per_day = arrival_rate * 24
             total_travel_time += cars_per_day * (time_min / 60.0)
-            
-            energy_per_charge = 30 
-            total_energy_kwh += cars_per_day * energy_per_charge
             
         # Queueing Analysis
         for idx in open_indices:
@@ -229,32 +184,13 @@ class OptimizationModel:
             
         # Final Z2 (Daily Hours)
         Z2 = total_travel_time + total_wait_time
-        
-        # Final Z1 (Annualized Cost)
-        # Add Electricity Cost (Annual)
-        annual_energy = total_energy_kwh * 365
-        elec_cost_annual = annual_energy * config.AVG_ELEC_PRICE
-        
-        # Add Operation Subsidy (Annual)
-        # Assuming 2-star operation
-        op_subsidy_annual = annual_energy * config.SUBSIDY_OP_STAR_2
-        
-        # Income from Service Fee? (Usually Z1 is net cost)
-        # Z1 = Annualized_CAPEX + OPEX - Subsidy - Income?
-        # If we minimize Net Cost.
-        # Let's include Service Income to see Profitability?
-        # Usually optimization minimizes COST. If Income > Cost, Z1 is negative (Profit).
-        # To keep it simple and stable for minimization, we can minimize (Cost - Subsidy). 
-        # Income from users is "transfer", maybe not system cost.
-        # But for investor, it matters.
-        # Let's Minimize: Annualized CAPEX + Annual OPEX - Annual Subsidy
-        # (Excluding user fees for now to represent Social/Gov perspective, or include if Investor perspective)
-        # Re-reading report: "Z1 (Annualized Economic Cost)" usually implies Total Cost of Ownership.
-        # Income from fees is revenue.
-        # Let's stick to Project Cost (Investment + O&M - Policy Subsidy).
-        
-        Z1 = total_capex_annualized + total_opex_annual + elec_cost_annual - total_subsidy_annual
-        
+
+        # Final Z1 (Annualized Cost) — 政府/社会基础设施视角:
+        # Z1 = 年化 CAPEX + 维护 OPEX - 建设补贴
+        # 电费(用户支付,pass-through)和服务费收入(转移支付)均不计入 Z1。
+        # 运营补贴若按"二星档"计入可作为敏感性分析项,默认不计。
+        Z1 = total_capex_annualized + total_opex_annual - total_subsidy_annual
+
         return Z1, Z2
 
     def evaluate_detailed(self, decision_x, decision_c):
@@ -344,13 +280,48 @@ class OptimizationModel:
         total_daily_cars = self.lambdas.sum() * 24
         avg_wait_time_h = total_wait_time / total_daily_cars if total_daily_cars > 0 else 0
         avg_travel_time_h = total_travel_time / total_daily_cars if total_daily_cars > 0 else 0
-        
+
+        # --- One-time CAPEX Decomposition (使用 repair 后的 c) ---
+        capex_land = 0.0
+        capex_grid = 0.0
+        capex_equip = 0.0
+        capex_civil = 0.0
+        subsidy_total = 0.0
+        opex_maint_annual = 0.0
+
+        for idx in open_indices:
+            n_p = decision_c_repaired[idx]
+            land = n_p * config.LAND_AREA_PER_PILE * config.LAND_COST_PUBLIC_FACILITY
+            grid = config.HV_PACKAGE_COST_PER_STATION + config.AVG_GRID_DISTANCE * config.CABLE_COST_PER_METER
+            equip = n_p * config.CHARGER_COST_PER_PILE
+            civil = n_p * config.CIVIL_COST_PER_PILE
+            sub = min(n_p * config.AVG_POWER_PER_PILE * config.SUBSIDY_BUILD_CITY, 0.5 * equip)
+
+            capex_land += land
+            capex_grid += grid
+            capex_equip += equip
+            capex_civil += civil
+            subsidy_total += sub
+            opex_maint_annual += equip * config.MAINTENANCE_RATE
+
+        capex_total = capex_land + capex_grid + capex_equip + capex_civil
+        capex_net = capex_total - subsidy_total
+
         return {
             "total_travel_time_hours": total_travel_time,
             "total_wait_time_hours": total_wait_time,
             "avg_wait_time_minutes": avg_wait_time_h * 60,
             "avg_travel_time_minutes": avg_travel_time_h * 60,
-            "repaired_c": decision_c_repaired
+            "repaired_c": decision_c_repaired,
+            # 一次性 CAPEX 拆解
+            "capex_land": capex_land,
+            "capex_grid": capex_grid,
+            "capex_equip": capex_equip,
+            "capex_civil": capex_civil,
+            "capex_total": capex_total,
+            "subsidy_total": subsidy_total,
+            "capex_net": capex_net,            # 一次性净投资 = 总CAPEX - 建设补贴
+            "opex_maint_annual": opex_maint_annual,
         }
 
 if __name__ == "__main__":

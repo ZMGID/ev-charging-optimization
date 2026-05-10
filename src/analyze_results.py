@@ -85,14 +85,29 @@ def analyze_pareto_solutions():
         print("No pareto solutions found.")
         return
 
-    # Scatter Plot
+    # 调用 evaluate_detailed 为每个解算一次性净投资 (万元)
+    from src.objectives import OptimizationModel
+    m = OptimizationModel()
+    x_cols = [c for c in df.columns if c.startswith('x_')]
+    c_cols = [c for c in df.columns if c.startswith('c_')]
+    capex_net_wan = []
+    for _, r in df.iterrows():
+        x_vec = r[x_cols].values.astype(int)
+        c_vec = r[c_cols].values.astype(int)
+        d = m.evaluate_detailed(x_vec, c_vec) or {}
+        capex_net_wan.append(d.get('capex_net', 0) / 1e4)
+    df = df.assign(Capex_Net_Wan=capex_net_wan)
+
+    # Scatter Plot — 横轴一次性净投资(万元),纵轴日总耗时(小时)
     plt.figure(figsize=(10, 6))
-    scatter = plt.scatter(df['Z1_Cost_RMB']/1e6, df['Z2_Time_Hours']/1000, 
-                          c=df['Z1_Cost_RMB'], cmap='viridis')
-    plt.colorbar(scatter, label='成本 (RMB)')
-    plt.xlabel("年化经济成本 (百万 RMB)")
-    plt.ylabel("总时间成本 (千小时)")
-    plt.title("帕累托前沿: 经济成本 vs 时间成本")
+    scatter = plt.scatter(df['Capex_Net_Wan'], df['Z2_Time_Hours'],
+                          c=df['Capex_Net_Wan'], cmap='viridis_r', s=50)
+    plt.colorbar(scatter, label='一次性净投资 (万元)')
+    plt.xlabel("一次性净投资 Z₁ (万元,扣建设补贴)")
+    plt.ylabel("系统日总耗时 Z₂ (小时/天)")
+    plt.title("帕累托前沿: 一次性净投资 vs 用户时间成本")
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
     plt.savefig(f"{OUTPUT_DIR}/pareto_front.png", dpi=300)
     plt.close()
     print("Saved pareto_front.png")

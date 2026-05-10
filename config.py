@@ -22,20 +22,25 @@ PROJECT_YEARS = 10    # n: 10 years
 
 # 1. Fixed Cost Parameters (CAPEX)
 # Land
-LAND_COST_COMMERCIAL = 4822  # Yuan/m2
-LAND_COST_INDUSTRIAL = 377   # Yuan/m2
-LAND_AREA_PER_PILE = 50      # m2/pile
+# 充电站独立占地按"公用设施用地"分类,依据《吉林市人民政府关于公布实施吉林市城镇基准地价等
+# 土地价格的通知》(2024-09-25 起施行),"交通运输用地、公用设施用地、绿地与开敞空间用地和
+# 特殊用地等用地,参照工矿、仓储用地确定土地价格"。下方单价取附件3"工矿仓储用地基准地价"III级。
+LAND_COST_PUBLIC_FACILITY = 587  # Yuan/m2 (吉林市 2024 工矿仓储 III级 基准地价)
+LAND_COST_COMMERCIAL = 4822      # Yuan/m2 (商业服务业楼面价,仅留作对照,模型不使用)
+LAND_COST_INDUSTRIAL = 377       # Yuan/m2 (旧值,保留)
+LAND_AREA_PER_PILE = 30          # m2/pile (小车快充含通道,工程经验值 25-30 m²/桩)
 
 # Equipment (Jilin Cold Weather Adapted)
-CHARGER_COST_PER_PILE = 45500  # 120kW DC Dual Gun (Cold adapted)
-BOX_TRANSFORMER_COST = 550000  # 1250kVA Transformer per station
+CHARGER_COST_PER_PILE = 45500             # 120kW DC Dual Gun (Cold adapted, 裸设备价;公开样本 3-5 万)
+HV_PACKAGE_COST_PER_STATION = 400000      # 站内高压侧总包/站: 1250kVA箱变本体 + 高低压柜 + 站内基础 + 站内电缆敷设
+                                          # (公开配电工程样本 20-87 万,取中位偏低,寒区适配预留余量)
 
-# Grid Connection
-CABLE_COST_PER_METER = 1000    # 10kV Cable (Frozen soil excavation)
-AVG_GRID_DISTANCE = 500        # Assumed average distance to grid access (meters) if not spatial
+# Grid Connection (站外接入段:从 10kV 接入点到站界)
+CABLE_COST_PER_METER = 1000      # 10kV Cable (含敷设、冻土开挖、回填、套管)
+AVG_GRID_DISTANCE = 200          # 城区典型接入距离 (meters);旧值 500 偏长,改为 200
 
 # Civil Engineering
-CIVIL_COST_PER_PILE = 14000    # Construction + Snow shelter
+CIVIL_COST_PER_PILE = 14000      # Construction + Snow shelter
 
 # 2. Variable Cost Parameters (OPEX)
 # Electricity (Peak-Valley)
