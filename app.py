@@ -73,6 +73,13 @@ def enrich_with_capex(_model, df):
 df_capex = enrich_with_capex(model_instance, df_res)
 df_res = df_res.merge(df_capex, on='Solution_ID')
 
+# 剔除排队溃缩端点(Z2 > 5000h 视为 ρ→1 不可用解)
+n_before = len(df_res)
+df_res = df_res[df_res['Z2_Time_Hours'] <= 5000].reset_index(drop=True)
+n_dropped = n_before - len(df_res)
+if n_dropped > 0:
+    st.sidebar.caption(f"⚠️ 已剔除 {n_dropped} 个排队溃缩端点 (Z₂ > 5000 h)")
+
 # --- 2. Sidebar Controls ---
 st.sidebar.header("控制面板")
 

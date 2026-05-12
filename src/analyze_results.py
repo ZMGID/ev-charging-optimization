@@ -98,13 +98,20 @@ def analyze_pareto_solutions():
         capex_net_wan.append(d.get('capex_net', 0) / 1e4)
     df = df.assign(Capex_Net_Wan=capex_net_wan)
 
+    # 剔除排队溃缩的极端异常点(Z2 > 5000 h 视为 ρ→1 触发的不可用解,绘图前舍弃)
+    n_before = len(df)
+    df_plot = df[df['Z2_Time_Hours'] <= 5000].copy()
+    n_drop = n_before - len(df_plot)
+    if n_drop > 0:
+        print(f"  Dropped {n_drop} collapse-tail solution(s) with Z2>5000h before plotting")
+
     # Scatter Plot — 横轴一次性净投资(万元),纵轴日总耗时(小时)
     plt.figure(figsize=(10, 6))
-    scatter = plt.scatter(df['Capex_Net_Wan'], df['Z2_Time_Hours'],
-                          c=df['Capex_Net_Wan'], cmap='viridis_r', s=50)
+    scatter = plt.scatter(df_plot['Capex_Net_Wan'], df_plot['Z2_Time_Hours'],
+                          c=df_plot['Capex_Net_Wan'], cmap='viridis_r', s=50)
     plt.colorbar(scatter, label='一次性净投资 (万元)')
-    plt.xlabel("一次性净投资 Z₁ (万元,扣建设补贴)")
-    plt.ylabel("系统日总耗时 Z₂ (小时/天)")
+    plt.xlabel("一次性净投资 $Z_1$ (万元,扣建设补贴)")
+    plt.ylabel("系统日总耗时 $Z_2$ (小时/天)")
     plt.title("帕累托前沿: 一次性净投资 vs 用户时间成本")
     plt.grid(True, alpha=0.3)
     plt.tight_layout()

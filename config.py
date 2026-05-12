@@ -6,9 +6,16 @@ AMAP_HOST = "https://restapi.amap.com/v3"
 
 # Study Area Configuration
 CENTER_CITY = "吉林市"
-CENTER_KEYWORD = "吉林市人民政府"
-CENTER_LOCATION = "126.549719,43.838132" # Validated
-SEARCH_RADIUS = 10000  # 10km in meters
+CENTER_KEYWORD = "吉林大街"
+# 中心点:吉林大街(经吉昌邑/船营/龙潭/丰满四区交汇带)
+CENTER_LOCATION = "126.567908,43.868001"
+# 研究区域:以中心点为几何中心的 20×20 km 正方形(覆盖吉林市建成区核心)
+STUDY_AREA_SIDE_KM = 20.0
+# 网格化采集:把 20×20 km 切成 4×4=16 个 5×5 km 子格(单格半径 ~3.5 km,留余量取 4000 m)
+GRID_DIVISIONS = 4
+GRID_CELL_RADIUS = 4000  # 单格采集半径(米);单格对角线约 √2·2.5 ≈ 3.54 km,4 km 留余量保证不漏
+# 兼容旧逻辑(单点采集时使用)
+SEARCH_RADIUS = 10000
 
 # Data Collection Keywords
 DEMAND_KEYWORDS = "住宅区|写字楼|商场|政府机构"
@@ -65,5 +72,5 @@ AVG_POWER_PER_PILE = 120  # kW
 AVG_SERVICE_RATE = 2.0    # cars/hour/pile (~30 mins per charge)
 TOTAL_EV_FLOW = 6328      # Total daily demands
 # Optimization Parameters
-N_DEMAND_CLUSTERS = 60
+N_DEMAND_CLUSTERS = 100   # 20×20 km 范围下,每簇覆盖 ~1.5 km(细分至街道尺度)
 SERVICE_RADIUS_KM = 5.0

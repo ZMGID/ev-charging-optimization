@@ -15,7 +15,7 @@ import importlib
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def run_one(label, overrides, seed=42, pop_size=100, n_gen=50):
+def run_one(label, overrides, seed=42, pop_size=150, n_gen=80):
     """运行一次 NSGA-II,返回 Pareto 关键统计。"""
     # 固定随机源(必须在每次运行前重置)
     random.seed(seed)

@@ -18,6 +18,11 @@ def perform_clustering():
 
     print(f"Loaded {len(df_demand)} demand POIs and {len(df_candidate)} candidate POIs.")
 
+    # 0. 地理围栏:剔除水域内 POI 与名称黑名单
+    from src.geofence import apply_geofence
+    df_demand, _ = apply_geofence(df_demand, label='需求 POI')
+    df_candidate, _ = apply_geofence(df_candidate, label='候选 POI')
+
     # 1. Process Demand Points (K-Means Clustering)
     # We want N_DEMAND_CLUSTERS (e.g., 60)
     # If raw points < N, we just use raw points
@@ -59,17 +64,12 @@ def perform_clustering():
     print("Filtering and thinning candidate sites...")
     df_candidate = df_candidate[~df_candidate['name'].str.contains('出入口|出口|入口|收费站')]
     
-    # Spatial thinning: Keep candidates at least 100m apart
-    # Simple greedy approach: Pick one, discard neighbors within 100m
-    points = []
-    # Sort by significance if possible (e.g. type), here just random/index
-    # We'll use Haversine approximation for speed: 0.001 deg approx 100m
-    
+    # Spatial thinning: 在 20×20 km 范围下,提高阈值到 ~500m 防止候选点过多
+    # 0.005 deg ≈ 555 m (纬度), 在吉林市纬度 43.87° 处经度方向 0.005 deg ≈ 401 m
     selected_indices = []
     forbidden_zones = [] # List of (lat, lon)
-    
-    # Helper for dist
-    def is_far_enough(lat, lon, others, threshold_deg=0.002): # ~200m
+
+    def is_far_enough(lat, lon, others, threshold_deg=0.005): # ~500m
         for (olat, olon) in others:
             if abs(lat - olat) < threshold_deg and abs(lon - olon) < threshold_deg:
                 return False

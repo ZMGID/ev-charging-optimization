@@ -18,9 +18,9 @@ def solve(seed=42):
     problem = EVChargingProblem()
     print(f"Problem defined: {problem.n_candidates} candidates -> {problem.n_var} variables.")
     
-    # Use Custom Algorithm
+    # 决策向量为 2*M(M=候选点数)。M≈200 时,种群与代数适当上调以维持搜索密度。
     print("Configuring Custom NSGA-II Algorithm...")
-    algorithm = CustomNSGA2(problem, pop_size=100, n_gen=50) # 50 generations
+    algorithm = CustomNSGA2(problem, pop_size=150, n_gen=80)
     
     # Run
     final_pop = algorithm.solve()
