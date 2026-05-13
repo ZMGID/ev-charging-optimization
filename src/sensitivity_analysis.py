@@ -90,39 +90,156 @@ def run_one(label, overrides, seed=42, pop_size=150, n_gen=80):
     return summary
 
 
+def run_one_pareto(label, overrides, seed=42, pop_size=150, n_gen=80):
+    """运行一次 NSGA-II，返回完整 Pareto 解列表（含 z1_annual, z2_hours, capex_net）。"""
+    random.seed(seed)
+    np.random.seed(seed)
+
+    import config
+    importlib.reload(config)
+    saved = {}
+    for k, v in overrides.items():
+        if not hasattr(config, k):
+            raise KeyError(f"config has no attribute {k}")
+        saved[k] = getattr(config, k)
+        setattr(config, k, v)
+
+    from src import objectives, optimization_problem, nsga2_custom
+    importlib.reload(objectives)
+    importlib.reload(optimization_problem)
+    importlib.reload(nsga2_custom)
+
+    problem = optimization_problem.EVChargingProblem()
+    algo = nsga2_custom.CustomNSGA2(problem, pop_size=pop_size, n_gen=n_gen)
+
+    print(f"\n=== {label} === overrides={overrides}")
+    final_pop = algo.solve()
+    pareto = [p for p in final_pop if p.rank == 0]
+
+    model = problem.model
+    rows = []
+    for p in pareto:
+        x_vec = np.asarray(p.x, dtype=int)
+        c_vec = np.asarray(p.c, dtype=int)
+        d = model.evaluate_detailed(x_vec, c_vec) or {}
+        rows.append({
+            "label": label,
+            "z1_annual": p.objectives[0],
+            "z2_hours": p.objectives[1],
+            "capex_net": d.get("capex_net", np.nan),
+        })
+
+    for k, v in saved.items():
+        setattr(config, k, v)
+
+    return pd.DataFrame(rows).sort_values("z1_annual").reset_index(drop=True)
+
+
+def plot_pareto_group(pareto_frames, title, filename, xlabel="年化Z₁（万元/年）", ylabel="Z₂日总耗时（小时/天）"):
+    """将同一组的多条 Pareto 曲线画在一张图上。"""
+    import matplotlib.pyplot as plt
+    import matplotlib
+    matplotlib.rcParams['font.sans-serif'] = ['Heiti TC', 'PingFang SC', 'Arial Unicode MS', 'SimHei']
+    matplotlib.rcParams['axes.unicode_minus'] = False
+
+    fig, ax = plt.subplots(figsize=(8, 5))
+    styles = [
+        dict(color="#2196F3", marker="o", linestyle="-",  linewidth=2, markersize=5),
+        dict(color="#F44336", marker="s", linestyle="--", linewidth=2, markersize=5),
+        dict(color="#4CAF50", marker="^", linestyle=":",  linewidth=2, markersize=5),
+    ]
+    for i, (lbl, df) in enumerate(pareto_frames):
+        df_s = df.sort_values("z1_annual")
+        ax.plot(df_s["z1_annual"] / 1e4, df_s["z2_hours"],
+                label=lbl, **styles[i % len(styles)])
+
+    ax.set_xlabel(xlabel, fontsize=12)
+    ax.set_ylabel(ylabel, fontsize=12)
+    ax.set_title(title, fontsize=13)
+    ax.legend(fontsize=11)
+    ax.grid(True, linestyle="--", alpha=0.5)
+    plt.tight_layout()
+    out = f"results/analysis/{filename}"
+    plt.savefig(out, dpi=200)
+    plt.close()
+    print(f"  Saved {out}")
+
+
 def main():
-    scenarios = [
-        # 基准
-        ("baseline", {}),
-
-        # 参数1: 折现率 r (config.DISCOUNT_RATE)
-        ("r=6%",  {"DISCOUNT_RATE": 0.06}),
-        ("r=10%", {"DISCOUNT_RATE": 0.10}),
-
-        # 参数2: 建设补贴单价 (config.SUBSIDY_BUILD_CITY)
-        ("subsidy=0",   {"SUBSIDY_BUILD_CITY": 0}),
-        ("subsidy=600", {"SUBSIDY_BUILD_CITY": 600}),  # 示范站口径
-
-        # 参数3: 服务率 μ (config.AVG_SERVICE_RATE);代表充电技术升级
-        ("mu=1.5",  {"AVG_SERVICE_RATE": 1.5}),  # 慢一些
-        ("mu=3.0",  {"AVG_SERVICE_RATE": 3.0}),  # 超充等效
+    # ── 场景定义 ──────────────────────────────────────────────────────────
+    # 分组：每组 3 条曲线（低/基准/高），对应 Zhang 等的做法
+    groups = [
+        {
+            "title": "需求总量敏感性（TOTAL_EV_FLOW）",
+            "filename": "sensitivity_ev_flow.png",
+            "scenarios": [
+                ("需求-20%（5062次/天）", {"TOTAL_EV_FLOW": int(6328 * 0.8)}),
+                ("基准（6328次/天）",      {}),
+                ("需求+20%（7594次/天）", {"TOTAL_EV_FLOW": int(6328 * 1.2)}),
+            ],
+        },
+        {
+            "title": "设备单价敏感性（CHARGER_COST_PER_PILE）",
+            "filename": "sensitivity_charger_cost.png",
+            "scenarios": [
+                ("设备价-30%（31850元/桩）", {"CHARGER_COST_PER_PILE": int(45500 * 0.7)}),
+                ("基准（45500元/桩）",        {}),
+                ("设备价+30%（59150元/桩）", {"CHARGER_COST_PER_PILE": int(45500 * 1.3)}),
+            ],
+        },
+        {
+            "title": "服务率敏感性（AVG_SERVICE_RATE μ）",
+            "filename": "sensitivity_mu.png",
+            "scenarios": [
+                ("μ=1.5（慢充/寒区衰减）", {"AVG_SERVICE_RATE": 1.5}),
+                ("μ=2.0（基准）",           {}),
+                ("μ=3.0（超充等效）",       {"AVG_SERVICE_RATE": 3.0}),
+            ],
+        },
+        {
+            "title": "建设补贴敏感性（SUBSIDY_BUILD_CITY）",
+            "filename": "sensitivity_subsidy.png",
+            "scenarios": [
+                ("无补贴（0元/kW）",      {"SUBSIDY_BUILD_CITY": 0}),
+                ("基准（300元/kW）",       {}),
+                ("补贴翻倍（600元/kW）",  {"SUBSIDY_BUILD_CITY": 600}),
+            ],
+        },
     ]
 
-    results = []
-    for label, overrides in scenarios:
-        try:
-            s = run_one(label, overrides)
-            results.append(s)
-            print(f"  → {s}")
-        except Exception as e:
-            print(f"  ! {label} failed: {e}")
+    all_summary = []
+    os.makedirs("results/analysis", exist_ok=True)
 
-    df = pd.DataFrame(results)
+    for grp in groups:
+        pareto_frames = []
+        for label, overrides in grp["scenarios"]:
+            try:
+                df_p = run_one_pareto(label, overrides)
+                pareto_frames.append((label, df_p))
+
+                cheapest = df_p.iloc[0]
+                fastest  = df_p.iloc[-1]
+                all_summary.append({
+                    "group":   grp["title"],
+                    "scenario": label,
+                    "n_pareto": len(df_p),
+                    "z1_min_wan":       cheapest["z1_annual"] / 1e4,
+                    "z1_max_wan":       fastest["z1_annual"]  / 1e4,
+                    "capex_net_min_wan": cheapest["capex_net"] / 1e4,
+                    "z2_min_h":  fastest["z2_hours"],
+                    "z2_max_h":  cheapest["z2_hours"],
+                })
+            except Exception as e:
+                print(f"  ! {label} failed: {e}")
+
+        if pareto_frames:
+            plot_pareto_group(pareto_frames, grp["title"], grp["filename"])
+
+    df_out = pd.DataFrame(all_summary)
     out = "results/sensitivity_analysis.csv"
-    os.makedirs("results", exist_ok=True)
-    df.to_csv(out, index=False)
+    df_out.to_csv(out, index=False)
     print(f"\nSaved {out}")
-    print(df.to_string(index=False))
+    print(df_out.to_string(index=False))
 
 
 if __name__ == "__main__":

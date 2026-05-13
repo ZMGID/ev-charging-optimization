@@ -27,6 +27,10 @@ class OptimizationModel:
         
         # Parameters
         self.lambdas = self.df_demand['predicted_lambda'].values # Array of lambda_i
+        # 用当前 config 的日总需求重新缩放（CSV 烧死的是生成时的基准值）
+        csv_daily = self.lambdas.sum() * 24
+        if csv_daily > 0:
+            self.lambdas = self.lambdas * (config.TOTAL_EV_FLOW / csv_daily)
         
         # Candidate parameters
         self.fixed_costs = self.df_candidate['fixed_cost'].values
