@@ -135,12 +135,13 @@ def run_one_pareto(label, overrides, seed=42, pop_size=150, n_gen=80):
     return pd.DataFrame(rows).sort_values("z1_annual").reset_index(drop=True)
 
 
-def plot_pareto_group(pareto_frames, title, filename, xlabel="年化Z₁（万元/年）", ylabel="Z₂日总耗时（小时/天）"):
+def plot_pareto_group(pareto_frames, title, filename, xlabel=r"年化 $Z_1$ (万元/年)", ylabel=r"$Z_2$ 日总耗时 (小时/天)", ylim=None):
     """将同一组的多条 Pareto 曲线画在一张图上。"""
     import matplotlib.pyplot as plt
     import matplotlib
-    matplotlib.rcParams['font.sans-serif'] = ['Heiti TC', 'PingFang SC', 'Arial Unicode MS', 'SimHei']
+    matplotlib.rcParams['font.sans-serif'] = ['Arial Unicode MS', 'PingFang SC', 'Heiti TC', 'SimHei']
     matplotlib.rcParams['axes.unicode_minus'] = False
+    matplotlib.rcParams['mathtext.fontset'] = 'cm'
 
     fig, ax = plt.subplots(figsize=(8, 5))
     styles = [
@@ -158,6 +159,8 @@ def plot_pareto_group(pareto_frames, title, filename, xlabel="年化Z₁（万�
     ax.set_title(title, fontsize=13)
     ax.legend(fontsize=11)
     ax.grid(True, linestyle="--", alpha=0.5)
+    if ylim is not None:
+        ax.set_ylim(ylim)
     plt.tight_layout()
     out = f"results/analysis/{filename}"
     plt.savefig(out, dpi=200)
@@ -173,9 +176,9 @@ def main():
             "title": "需求总量敏感性（TOTAL_EV_FLOW）",
             "filename": "sensitivity_ev_flow.png",
             "scenarios": [
-                ("需求-20%（5062次/天）", {"TOTAL_EV_FLOW": int(6328 * 0.8)}),
-                ("基准（6328次/天）",      {}),
-                ("需求+20%（7594次/天）", {"TOTAL_EV_FLOW": int(6328 * 1.2)}),
+                ("需求-20%（3261次/天）", {"TOTAL_EV_FLOW": int(4076 * 0.8)}),
+                ("基准（4076次/天）",      {}),
+                ("需求+20%（4891次/天）", {"TOTAL_EV_FLOW": int(4076 * 1.2)}),
             ],
         },
         {
@@ -208,6 +211,7 @@ def main():
     ]
 
     all_summary = []
+    all_pareto = []
     os.makedirs("results/analysis", exist_ok=True)
 
     for grp in groups:
@@ -216,6 +220,10 @@ def main():
             try:
                 df_p = run_one_pareto(label, overrides)
                 pareto_frames.append((label, df_p))
+
+                df_p_save = df_p.copy()
+                df_p_save["group"] = grp["title"]
+                all_pareto.append(df_p_save)
 
                 cheapest = df_p.iloc[0]
                 fastest  = df_p.iloc[-1]
@@ -240,6 +248,11 @@ def main():
     df_out.to_csv(out, index=False)
     print(f"\nSaved {out}")
     print(df_out.to_string(index=False))
+
+    if all_pareto:
+        pd.concat(all_pareto, ignore_index=True).to_csv(
+            "results/sensitivity_pareto_points.csv", index=False)
+        print("Saved results/sensitivity_pareto_points.csv")
 
 
 if __name__ == "__main__":

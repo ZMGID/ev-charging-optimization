@@ -149,7 +149,7 @@ class OptimizationModel:
             total_opex_annual += maint_cost
             
             # --- Subsidy ---
-            sub_build = min(n_piles * config.AVG_POWER_PER_PILE * config.SUBSIDY_BUILD_CITY, 0.5 * equip_cost)
+            sub_build = n_piles * config.AVG_POWER_PER_PILE * config.SUBSIDY_BUILD_CITY
             total_subsidy_annual += sub_build * crf
             
         # 4. Z2 Calculation (Time Cost)
@@ -299,7 +299,7 @@ class OptimizationModel:
             grid = config.HV_PACKAGE_COST_PER_STATION + config.AVG_GRID_DISTANCE * config.CABLE_COST_PER_METER
             equip = n_p * config.CHARGER_COST_PER_PILE
             civil = n_p * config.CIVIL_COST_PER_PILE
-            sub = min(n_p * config.AVG_POWER_PER_PILE * config.SUBSIDY_BUILD_CITY, 0.5 * equip)
+            sub = n_p * config.AVG_POWER_PER_PILE * config.SUBSIDY_BUILD_CITY
 
             capex_land += land
             capex_grid += grid

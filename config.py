@@ -70,7 +70,9 @@ MAX_PILES_PER_STATION = 20
 MIN_PILES_PER_STATION = 5  # Minimum viable scale (prevent 1-pile stations)
 AVG_POWER_PER_PILE = 120  # kW
 AVG_SERVICE_RATE = 2.0    # cars/hour/pile (~30 mins per charge)
-TOTAL_EV_FLOW = 6328      # Total daily demands
+TOTAL_EV_FLOW = 4076      # Total daily demands within 20×20 km study area
+                          # = 22600 EVs × 0.644 (城镇化率, 七普) × 0.28 (P_c)
+                          # 全市 22600 辆 EV 中,按城镇化率分摊到建成区,再乘日均充电概率
 # Optimization Parameters
 N_DEMAND_CLUSTERS = 100   # 20×20 km 范围下,每簇覆盖 ~1.5 km(细分至街道尺度)
 SERVICE_RADIUS_KM = 5.0
