@@ -29,6 +29,7 @@ OUTPUT_DIR = "results/analysis"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 THESIS_IMG_DIR = "LWBX/images"
 os.makedirs(THESIS_IMG_DIR, exist_ok=True)
+BASELINE_PARETO_PATH = "results/pareto_solutions_before_wait_repair.csv"
 
 plt.rcParams['font.sans-serif'] = ['Heiti TC', 'PingFang SC', 'Arial Unicode MS']
 plt.rcParams['axes.unicode_minus'] = False
@@ -63,6 +64,102 @@ def fetch_static_map(lon_min, lat_min, lon_max, lat_max, zoom=12):
     except Exception as exc:
         print(f"  Static map fetch failed: {exc}")
     return None
+
+
+def get_decision_columns(df):
+    x_cols = [c for c in df.columns if c.startswith('x_')]
+    c_cols = [c for c in df.columns if c.startswith('c_')]
+    return x_cols, c_cols
+
+
+def pareto_metrics(df, model):
+    x_cols, c_cols = get_decision_columns(df)
+    records = []
+    for sol_idx, row in df.iterrows():
+        x_vec = row[x_cols].values.astype(int)
+        c_vec = row[c_cols].values.astype(int)
+        details = model.evaluate_detailed(x_vec.copy(), c_vec.copy())
+        if details is None:
+            records.append({
+                "Solution_ID": sol_idx,
+                "feasible": False,
+                "Z1_Cost_Wan": row['Z1_Cost_RMB'] / 1e4,
+                "Z2_Time_Hours": row['Z2_Time_Hours'],
+            })
+            continue
+
+        repaired_x = details['repaired_x']
+        repaired_c = details['repaired_c']
+        open_mask = repaired_x == 1
+        records.append({
+            "Solution_ID": sol_idx,
+            "feasible": True,
+            "Z1_Cost_Wan": row['Z1_Cost_RMB'] / 1e4,
+            "Z2_Time_Hours": row['Z2_Time_Hours'],
+            "Capex_Total_Wan": details['capex_total'] / 1e4,
+            "Capex_Subsidy_Wan": details['subsidy_total'] / 1e4,
+            "Capex_Net_Wan": details['capex_net'] / 1e4,
+            "Opex_Maint_Wan_Yr": details['opex_maint_annual'] / 1e4,
+            "Avg_Wait_Min": details['avg_wait_time_minutes'],
+            "Avg_Travel_Min": details['avg_travel_time_minutes'],
+            "Max_Station_Wait_Min": details['max_station_wait_minutes'],
+            "Coverage_OK": details['coverage_ok'],
+            "Coverage_Repairs": details['coverage_repairs'],
+            "Data_Radius_Exceptions": len(details.get('data_radius_exceptions', [])),
+            "Data_Radius_Repairs": details.get('data_radius_repairs', 0),
+            "Wait_Repairs": details['wait_repairs'],
+            "Stations": int(repaired_x.sum()),
+            "Piles": int(repaired_c[open_mask].sum()),
+            "Avg_Piles_Per_Station": float(repaired_c[open_mask].mean()) if open_mask.any() else 0.0,
+        })
+    metrics = pd.DataFrame(records)
+    metrics.to_csv(f"{OUTPUT_DIR}/pareto_diagnostics.csv", index=False)
+    return metrics
+
+
+def select_representative_solutions(metrics):
+    feasible = metrics[metrics['feasible']].copy()
+    if feasible.empty:
+        return pd.DataFrame()
+
+    cost_span = feasible['Capex_Net_Wan'].max() - feasible['Capex_Net_Wan'].min()
+    time_span = feasible['Z2_Time_Hours'].max() - feasible['Z2_Time_Hours'].min()
+    feasible['n_cost'] = 0 if cost_span == 0 else (
+        (feasible['Capex_Net_Wan'] - feasible['Capex_Net_Wan'].min()) / cost_span
+    )
+    feasible['n_time'] = 0 if time_span == 0 else (
+        (feasible['Z2_Time_Hours'] - feasible['Z2_Time_Hours'].min()) / time_span
+    )
+
+    selections = [
+        ("时间优先方案 A", feasible['Z2_Time_Hours'].idxmin(), "min_time"),
+        ("服务偏好方案", (0.25 * feasible['n_cost'] + 0.75 * feasible['n_time']).idxmin(), "weighted_time"),
+        ("均衡折中方案 C", np.sqrt(feasible['n_cost'] ** 2 + feasible['n_time'] ** 2).idxmin(), "utopia_knee"),
+        ("成本偏好方案", (0.75 * feasible['n_cost'] + 0.25 * feasible['n_time']).idxmin(), "weighted_cost"),
+        ("成本优先方案 B", feasible['Capex_Net_Wan'].idxmin(), "min_cost"),
+    ]
+
+    rows = []
+    used = set()
+    for label, idx, method in selections:
+        row = feasible.loc[idx].copy()
+        if int(row['Solution_ID']) in used and method not in {"min_time", "min_cost"}:
+            continue
+        used.add(int(row['Solution_ID']))
+        row['方案'] = label
+        row['选择方法'] = method
+        rows.append(row)
+
+    reps = pd.DataFrame(rows)
+    cols = [
+        "方案", "选择方法", "Solution_ID", "Capex_Net_Wan", "Capex_Total_Wan",
+        "Capex_Subsidy_Wan", "Z1_Cost_Wan", "Z2_Time_Hours", "Avg_Wait_Min",
+        "Avg_Travel_Min", "Max_Station_Wait_Min", "Stations", "Piles",
+        "Avg_Piles_Per_Station",
+    ]
+    reps = reps[cols]
+    reps.to_csv(f"{OUTPUT_DIR}/representative_solutions.csv", index=False)
+    return reps
 
 def analyze_clustering():
     print("--- 1. Analyzing Spatial Clustering ---")
@@ -128,74 +225,48 @@ def analyze_pareto_solutions():
         print("No pareto solutions found.")
         return
 
-    # 调用 evaluate_detailed 为每个解算一次性净投资 (万元)
-    from src.objectives import OptimizationModel
     m = OptimizationModel()
-    x_cols = [c for c in df.columns if c.startswith('x_')]
-    c_cols = [c for c in df.columns if c.startswith('c_')]
-    capex_net_wan = []
-    for _, r in df.iterrows():
-        x_vec = r[x_cols].values.astype(int)
-        c_vec = r[c_cols].values.astype(int)
-        d = m.evaluate_detailed(x_vec, c_vec) or {}
-        capex_net_wan.append(d.get('capex_net', 0) / 1e4)
-    df = df.assign(Capex_Net_Wan=capex_net_wan)
-
-    # 剔除排队溃缩的极端异常点(Z2 > 5000 h 视为 ρ→1 触发的不可用解,绘图前舍弃)
-    n_before = len(df)
-    df_plot = df[df['Z2_Time_Hours'] <= 5000].copy()
-    n_drop = n_before - len(df_plot)
-    if n_drop > 0:
-        print(f"  Dropped {n_drop} collapse-tail solution(s) with Z2>5000h before plotting")
+    metrics = pareto_metrics(df, m)
+    reps = select_representative_solutions(metrics)
+    df_plot = metrics[metrics['feasible']].copy()
 
     # Scatter Plot — 横轴一次性净投资(万元),纵轴日总耗时(小时)
     plt.figure(figsize=(10, 6))
     scatter = plt.scatter(df_plot['Capex_Net_Wan'], df_plot['Z2_Time_Hours'],
-                          c=df_plot['Capex_Net_Wan'], cmap='viridis_r', s=50)
+                          c=df_plot['Capex_Net_Wan'], cmap='viridis_r', s=55,
+                          edgecolor='white', linewidth=0.4)
+    if not reps.empty:
+        for _, r in reps.iterrows():
+            plt.scatter(r['Capex_Net_Wan'], r['Z2_Time_Hours'],
+                        s=140, facecolor='none', edgecolor='crimson',
+                        linewidth=1.6, zorder=5)
+            plt.annotate(str(r['方案']).split()[0],
+                         (r['Capex_Net_Wan'], r['Z2_Time_Hours']),
+                         textcoords="offset points", xytext=(6, 6),
+                         fontsize=9, color='crimson')
     plt.colorbar(scatter, label='一次性净投资 (万元)')
     plt.xlabel("一次性净投资 $Z_1$ (万元,扣建设补贴)")
     plt.ylabel("系统日总耗时 $Z_2$ (小时/天)")
-    plt.title("帕累托前沿: 一次性净投资 vs 用户时间成本")
+    plt.title(f"工程可接受 Pareto 前沿: Wq≤{config.MAX_WAIT_TIME_MIN} min")
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
     plt.savefig(f"{OUTPUT_DIR}/pareto_front.png", dpi=300)
+    shutil.copyfile(f"{OUTPUT_DIR}/pareto_front.png", f"{THESIS_IMG_DIR}/pareto_front.png")
     plt.close()
     print("Saved pareto_front.png")
+    return metrics, reps
 
 
 def select_compromise_solution(df, model):
     """Select the knee solution used as Solution C in the thesis."""
-    x_cols = [c for c in df.columns if c.startswith('x_')]
-    c_cols = [c for c in df.columns if c.startswith('c_')]
-    records = []
-    for sol_idx, row in df.iterrows():
-        x_vec = row[x_cols].values.astype(int)
-        c_vec = row[c_cols].values.astype(int)
-        details = model.evaluate_detailed(x_vec.copy(), c_vec.copy()) or {}
-        capex_net = details.get('capex_net', np.nan)
-        repaired_c = details.get('repaired_c', c_vec)
-        records.append({
-            "sol_idx": sol_idx,
-            "z2": row['Z2_Time_Hours'],
-            "capex_net_wan": capex_net / 1e4,
-            "stations": int(x_vec.sum()),
-            "piles": int(repaired_c[x_vec == 1].sum()),
-        })
-
-    metrics = pd.DataFrame(records).dropna()
-    feasible = metrics[metrics['z2'] <= 3000].copy()
-    if feasible.empty:
-        feasible = metrics.copy()
-
-    for col in ['capex_net_wan', 'z2']:
-        span = feasible[col].max() - feasible[col].min()
-        feasible[f'n_{col}'] = 0 if span == 0 else (
-            (feasible[col] - feasible[col].min()) / span
-        )
-    feasible['utopia_dist'] = np.sqrt(
-        feasible['n_capex_net_wan'] ** 2 + feasible['n_z2'] ** 2
-    )
-    return int(feasible.sort_values('utopia_dist').iloc[0]['sol_idx'])
+    reps_path = f"{OUTPUT_DIR}/representative_solutions.csv"
+    if os.path.exists(reps_path):
+        reps = pd.read_csv(reps_path)
+    else:
+        reps = select_representative_solutions(pareto_metrics(df, model))
+    if not reps.empty and (reps['方案'] == '均衡折中方案 C').any():
+        return int(reps.loc[reps['方案'] == '均衡折中方案 C', 'Solution_ID'].iloc[0])
+    return int(df['Z2_Time_Hours'].idxmin())
 
 
 def draw_capacity_bars(ax, lon, lat, piles, max_piles, lon_span, lat_span):
@@ -279,9 +350,10 @@ def plot_solution_layout(sol_idx=None):
     x_vec = sol[x_cols].values.astype(int)
     c_vec = sol[c_cols].values.astype(int)
     details = model.evaluate_detailed(x_vec.copy(), c_vec.copy()) or {}
+    x_repaired = details.get('repaired_x', x_vec)
     c_repaired = details.get('repaired_c', c_vec)
 
-    open_idx = np.where(x_vec == 1)[0]
+    open_idx = np.where(x_repaired == 1)[0]
     selected = df_candidate.iloc[open_idx].copy()
     selected['piles'] = c_repaired[open_idx].astype(int)
 
@@ -432,6 +504,38 @@ def plot_solution_layout(sol_idx=None):
     shutil.copyfile(out, thesis_out)
     print(f"Saved solution layout to {out} and {thesis_out}")
 
+
+def plot_before_after_pareto():
+    if not os.path.exists(BASELINE_PARETO_PATH) or not os.path.exists('results/pareto_solutions.csv'):
+        return
+
+    old_df = pd.read_csv(BASELINE_PARETO_PATH)
+    new_df = pd.read_csv('results/pareto_solutions.csv')
+
+    fig, ax = plt.subplots(figsize=(10, 6))
+    ax.scatter(
+        old_df['Z1_Cost_RMB'] / 1e4, old_df['Z2_Time_Hours'],
+        s=42, c='#9aa5b1', alpha=0.42, label='优化前 Pareto 解'
+    )
+    ax.scatter(
+        new_df['Z1_Cost_RMB'] / 1e4, new_df['Z2_Time_Hours'],
+        s=58, c='#0b7285', alpha=0.88, edgecolor='white',
+        linewidth=0.4, label='优化后工程可接受解'
+    )
+    ax.axhline(3000, color='#c92a2a', linestyle='--', linewidth=1.0,
+               alpha=0.65, label='原后处理阈值 Z2=3000 h')
+    ax.set_xlabel("年化 $Z_1$ (万元/年)")
+    ax.set_ylabel("系统日总耗时 Z2 (小时/天)")
+    ax.set_title("等待时间约束修复前后 Pareto 前沿对比")
+    ax.grid(True, alpha=0.3)
+    ax.legend(framealpha=0.9)
+    plt.tight_layout()
+    out = f"{OUTPUT_DIR}/pareto_before_after.png"
+    plt.savefig(out, dpi=300)
+    plt.close()
+    shutil.copyfile(out, f"{THESIS_IMG_DIR}/pareto_before_after.png")
+    print("Saved pareto_before_after.png")
+
 def detailed_solution_diagnosis(sol_idx=0):
     print(f"--- 4. Diagnosing Solution #{sol_idx} ---")
     try:
@@ -449,24 +553,6 @@ def detailed_solution_diagnosis(sol_idx=0):
     x = sol[x_cols].values.astype(int)
     c = sol[c_cols].values.astype(int)
     
-    # 1. Re-run assignment logic manually to inspect loads
-    open_indices = np.where(x == 1)[0]
-    station_loads = {idx: 0.0 for idx in open_indices}
-    station_assignments = {idx: [] for idx in open_indices}
-    
-    # Assign demands
-    for i in range(model.n_demands):
-        dists = model.dist_matrix[i, open_indices]
-        closest_local = np.argmin(dists)
-        closest_global = open_indices[closest_local]
-        
-        flow = model.lambdas[i]
-        station_loads[closest_global] += flow
-        station_assignments[closest_global].append((i, flow))
-        
-    # 2. Analyze Stations
-    report_data = []
-    
     print(f"Solution #{sol_idx} Analysis:")
     print(f"Cost (Z1): {sol['Z1_Cost_RMB']:,.0f} RMB")
     print(f"Total Time (Z2): {sol['Z2_Time_Hours']:,.0f} Hours")
@@ -476,10 +562,18 @@ def detailed_solution_diagnosis(sol_idx=0):
     if details:
         print(f"Average Waiting Time: {details['avg_wait_time_minutes']:.2f} Minutes")
         print(f"Average Travel Time: {details['avg_travel_time_minutes']:.2f} Minutes")
+    else:
+        return
+
+    open_indices = np.where(details['repaired_x'] == 1)[0]
+    station_loads = details['station_demands']
+    c_repaired = details['repaired_c']
+
+    report_data = []
     
     for idx in open_indices:
         lam = station_loads[idx]
-        piles = c[idx]
+        piles = c_repaired[idx]
         mu = config.AVG_SERVICE_RATE
         capacity = piles * mu
         rho = lam / capacity if capacity > 0 else 999
@@ -509,6 +603,7 @@ if __name__ == "__main__":
     analyze_clustering()
     analyze_mmc_model()
     analyze_pareto_solutions()
+    plot_before_after_pareto()
     plot_solution_layout()
     detailed_solution_diagnosis(0) # Analyze the first solution (usually min Cost or min Time depending on sort)
     # detailed_solution_diagnosis(-1) # Analyze the other end

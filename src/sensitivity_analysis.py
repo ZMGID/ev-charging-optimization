@@ -11,6 +11,7 @@ import random
 import sys
 import os
 import importlib
+import shutil
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -52,11 +53,13 @@ def run_one(label, overrides, seed=42, pop_size=150, n_gen=80):
         x_vec = np.asarray(p.x, dtype=int)
         c_vec = np.asarray(p.c, dtype=int)
         d = model.evaluate_detailed(x_vec, c_vec) or {}
+        repaired_x = d.get("repaired_x", x_vec)
+        repaired_c = d.get("repaired_c", c_vec)
         rows.append({
             "z1_annual": p.objectives[0],
             "z2_hours": p.objectives[1],
-            "n_stations": int(x_vec.sum()),
-            "n_piles": int(d.get("repaired_c", c_vec).sum()),
+            "n_stations": int(repaired_x.sum()),
+            "n_piles": int(repaired_c.sum()),
             "capex_total": d.get("capex_total", np.nan),
             "capex_net": d.get("capex_net", np.nan),
             "subsidy_total": d.get("subsidy_total", np.nan),
@@ -165,6 +168,8 @@ def plot_pareto_group(pareto_frames, title, filename, xlabel=r"年化 $Z_1$ (万
     out = f"results/analysis/{filename}"
     plt.savefig(out, dpi=200)
     plt.close()
+    os.makedirs("LWBX/images", exist_ok=True)
+    shutil.copyfile(out, f"LWBX/images/{filename}")
     print(f"  Saved {out}")
 
 

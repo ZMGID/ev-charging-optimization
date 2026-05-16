@@ -39,253 +39,171 @@ class OptimizationModel:
 
         # Service rate
         self.mu = config.AVG_SERVICE_RATE
-        
-    def evaluate(self, decision_x, decision_c):
-        """
-        Evaluate Z1 and Z2 for a given solution.
-        
-        Args:
-            decision_x (np.array): Binary array of length M (1 if station open, 0 else).
-            decision_c (np.array): Integer array of length M (number of piles).
-            
-        Returns:
-            tuple: (Z1, Z2)
-                   Z1: Total Economic Cost (RMB)
-                   Z2: Total Time Cost (Hours) - includes travel + wait
-        """
-        # 1. basic validation
-        if np.sum(decision_x) == 0:
-            return 1e15, 1e15 # Huge penalty
-        r = config.DISCOUNT_RATE
-        n = config.PROJECT_YEARS
-        crf = (r * (1 + r)**n) / ((1 + r)**n - 1)
-        
-        # 2. Iterate each candidate
-        total_capex_annualized = 0
-        total_opex_annual = 0
-        total_subsidy_annual = 0
 
-        open_indices = np.where(decision_x == 1)[0]
+    def repair_solution(self, decision_x, decision_c):
+        """
+        Repair a solution before objective evaluation.
 
-        # Basic validation: if no stations are open, return a huge penalty
+        The logic follows Zhang et al.'s idea of removing unacceptable
+        solutions during evaluation: first repair service-radius coverage,
+        then increase station capacity until both stability and the
+        configured waiting-time limit are satisfied.
+        """
+        x = np.array(decision_x, dtype=int, copy=True)
+        c = np.array(decision_c, dtype=int, copy=True)
+        c[x == 0] = 0
+
+        coverage_repairs = 0
+        data_radius_exceptions = []
+        data_radius_repairs = 0
+
+        if getattr(config, "ENFORCE_SERVICE_RADIUS", False):
+            service_radius = config.SERVICE_RADIUS_KM
+            for i in range(self.n_demands):
+                valid_candidates = np.where(self.dist_matrix[i, :] <= service_radius)[0]
+                if len(valid_candidates) == 0:
+                    data_radius_exceptions.append(i)
+                    nearest = int(np.argmin(self.dist_matrix[i, :]))
+                    x[nearest] = 1
+                    if c[nearest] < config.MIN_PILES_PER_STATION:
+                        c[nearest] = config.MIN_PILES_PER_STATION
+                    data_radius_repairs += 1
+                    continue
+
+                open_valid = valid_candidates[x[valid_candidates] == 1]
+                if len(open_valid) == 0:
+                    nearest = valid_candidates[np.argmin(self.dist_matrix[i, valid_candidates])]
+                    x[nearest] = 1
+                    if c[nearest] < config.MIN_PILES_PER_STATION:
+                        c[nearest] = config.MIN_PILES_PER_STATION
+                    coverage_repairs += 1
+
+        open_indices = np.where(x == 1)[0]
         if len(open_indices) == 0:
-            return 1e15, 1e15
+            return {
+                "feasible": False,
+                "reason": "no_open_station",
+                "x": x,
+                "c": c,
+            }
 
-        # ... Demand Assignment & Z2 Calculation ...
-        # (CAPEX/OPEX/Subsidy 仅在 Heuristic Repair 之后累加一次,避免重复计提)
-        
-        total_travel_time = 0
-        total_wait_time = 0
-        total_energy_kwh = 0 # Annual
-        
-        # Pre-assign demands to closest open station to check stability
-        station_demands = {idx: 0 for idx in open_indices}
-        
-        # 1. Calculate Demand Distribution (First Pass)
+        station_demands = {idx: 0.0 for idx in open_indices}
+        assignments = np.full(self.n_demands, -1, dtype=int)
+        assignment_distances = np.full(self.n_demands, np.nan)
+        assignment_times = np.full(self.n_demands, np.nan)
+        coverage_ok = True
+        data_radius_exception_set = set(data_radius_exceptions)
+
         for i in range(self.n_demands):
-            d_vec = self.dist_matrix[i, :] 
-            d_open = d_vec[open_indices]
-            
-            if len(d_open) == 0:
-                return 1e15, 1e15
-                
-            closest_local_idx = np.argmin(d_open)
-            closest_global_idx = open_indices[closest_local_idx]
-            
-            # Add flow
+            if getattr(config, "ENFORCE_SERVICE_RADIUS", False):
+                valid_open = open_indices[self.dist_matrix[i, open_indices] <= config.SERVICE_RADIUS_KM]
+                if len(valid_open) == 0:
+                    if i not in data_radius_exception_set:
+                        coverage_ok = False
+                    valid_open = open_indices
+            else:
+                valid_open = open_indices
+
+            d_open = self.dist_matrix[i, valid_open]
+            closest_global_idx = valid_open[np.argmin(d_open)]
+            assignments[i] = closest_global_idx
+            assignment_distances[i] = self.dist_matrix[i, closest_global_idx]
+            assignment_times[i] = self.time_matrix[i, closest_global_idx]
             station_demands[closest_global_idx] += self.lambdas[i]
 
-        # 2. Heuristic Repair & Stability Check
-        # For each open station, check if capacity is sufficient. 
-        # If not, increase piles (Repair) up to MAX.
         mu = config.AVG_SERVICE_RATE
         min_piles = config.MIN_PILES_PER_STATION
-        
+        max_piles = config.MAX_PILES_PER_STATION
+        wait_limit_h = getattr(config, "MAX_WAIT_TIME_MIN", 15) / 60.0
+        wait_repairs = 0
+        capacity_limited = []
+        max_station_wait_h = 0.0
+
         for idx in open_indices:
             lam = station_demands[idx]
-            c_current = decision_c[idx]
-            
-            # Required piles for stability: c * mu > lambda  => c > lambda / mu
-            # AND enforce Minimum Scale Constraint (e.g. 5 piles)
-            c_stability = int(np.floor(lam / mu)) + 1
-            c_required = max(c_stability, min_piles)
-            
-            # Apply Repair
+            c_current = max(int(c[idx]), min_piles)
+            c_required = max(int(np.floor(lam / mu)) + 1, min_piles)
             if c_current < c_required:
+                wait_repairs += c_required - c_current
                 c_current = c_required
-                
-            # Cap at Max Piles
-            if c_current > config.MAX_PILES_PER_STATION:
-                c_current = config.MAX_PILES_PER_STATION 
-                # If still unstable (c_max * mu <= lambda), we must penalize
-                if c_current * mu <= lam:
-                     return 1e15, 1e15 # Hard constraint violation: Demand exceeds Station Capacity
-            
-            # Write back repaired value (conceptual, for evaluation)
-            decision_c[idx] = c_current
-            
-        # 3. Calculate Objectives with Repaired Decision
-        for idx in open_indices:
-            n_piles = decision_c[idx]
 
-            # --- CAPEX ---
-            # Land Cost (公用设施用地,参照工矿仓储基准价)
-            land_cost = n_piles * config.LAND_AREA_PER_PILE * config.LAND_COST_PUBLIC_FACILITY
+            if getattr(config, "ENFORCE_WAIT_TIME_LIMIT", False):
+                while c_current < max_piles:
+                    wait_h = calculate_waiting_time(lam, mu, c_current)
+                    if wait_h <= wait_limit_h:
+                        break
+                    c_current += 1
+                    wait_repairs += 1
 
-            # Grid Access Cost (站内 HV 总包 + 站外接入电缆)
-            grid_cost = config.HV_PACKAGE_COST_PER_STATION + config.AVG_GRID_DISTANCE * config.CABLE_COST_PER_METER
-            
-            # Equipment Cost
-            equip_cost = n_piles * config.CHARGER_COST_PER_PILE
-            
-            # Civil Cost
-            civil_cost = n_piles * config.CIVIL_COST_PER_PILE
-            
-            initial_investment = land_cost + grid_cost + equip_cost + civil_cost
-            total_capex_annualized += initial_investment * crf
-            
-            # --- OPEX ---
-            maint_cost = equip_cost * config.MAINTENANCE_RATE
-            total_opex_annual += maint_cost
-            
-            # --- Subsidy ---
-            sub_build = n_piles * config.AVG_POWER_PER_PILE * config.SUBSIDY_BUILD_CITY
-            total_subsidy_annual += sub_build * crf
-            
-        # 4. Z2 Calculation (Time Cost)
-        total_travel_time = 0
-        total_wait_time = 0
+            if c_current > max_piles:
+                c_current = max_piles
 
-        # Second Pass for Times (could optimize to single pass if careful)
-        for i in range(self.n_demands):
-            d_vec = self.dist_matrix[i, :]
-            d_open = d_vec[open_indices]
+            wait_h = calculate_waiting_time(lam, mu, c_current)
+            max_station_wait_h = max(max_station_wait_h, wait_h)
 
-            closest_local_idx = np.argmin(d_open)
-            closest_global_idx = open_indices[closest_local_idx]
-            time_min = self.time_matrix[i, closest_global_idx]
+            if wait_h > 100:
+                capacity_limited.append(idx)
+            elif getattr(config, "ENFORCE_WAIT_TIME_LIMIT", False) and wait_h > wait_limit_h + 1e-9:
+                capacity_limited.append(idx)
 
-            arrival_rate = self.lambdas[i]
+            c[idx] = c_current
 
-            cars_per_day = arrival_rate * 24
-            total_travel_time += cars_per_day * (time_min / 60.0)
-            
-        # Queueing Analysis
-        for idx in open_indices:
-            lam = station_demands[idx]
-            c = decision_c[idx]
-            # mu defined above
-            
-            wait_h = calculate_waiting_time(lam, mu, c)
-            
-            # Sanity check: Repair should guarantee stability, but float precision?
-            # calculate_waiting_time returns 9999 if unstable.
-            if wait_h > 100: 
-                 return 1e15, 1e15
-                 
-            cars_served_day = lam * 24
-            total_wait_time += cars_served_day * wait_h
-            
-        # Final Z2 (Daily Hours)
-        Z2 = total_travel_time + total_wait_time
+        c[x == 0] = 0
+        feasible = coverage_ok and not capacity_limited
 
-        # Final Z1 (Annualized Cost) — 政府/社会基础设施视角:
-        # Z1 = 年化 CAPEX + 维护 OPEX - 建设补贴
-        # 电费(用户支付,pass-through)和服务费收入(转移支付)均不计入 Z1。
-        # 运营补贴若按"二星档"计入可作为敏感性分析项,默认不计。
-        Z1 = total_capex_annualized + total_opex_annual - total_subsidy_annual
+        return {
+            "feasible": feasible,
+            "reason": "ok" if feasible else "coverage_or_wait_limit",
+            "x": x,
+            "c": c,
+            "open_indices": np.where(x == 1)[0],
+            "station_demands": station_demands,
+            "assignments": assignments,
+            "assignment_distances": assignment_distances,
+            "assignment_times": assignment_times,
+            "coverage_ok": coverage_ok,
+            "coverage_repairs": coverage_repairs,
+            "data_radius_exceptions": data_radius_exceptions,
+            "data_radius_repairs": data_radius_repairs,
+            "wait_repairs": wait_repairs,
+            "capacity_limited_stations": capacity_limited,
+            "max_station_wait_hours": max_station_wait_h,
+        }
 
-        return Z1, Z2
-
-    def evaluate_detailed(self, decision_x, decision_c):
-        """
-        Evaluate and return detailed metrics for a given solution.
-        Returns a dictionary with Z1, Z2, total_wait, avg_wait, etc.
-        """
-        # Reuse evaluation logic (conceptually), but breaks down components.
-        # Ideally, refactor 'evaluate' to call this, but to minimize risk, 
-        # we will implement a focused version or call evaluate and re-calculate breakdown if performance allows.
-        # Since 'evaluate' is optimized for pymoo (returns tuple), this one is for analysis (returns dict).
-        
-        # 1. basic validation
-        if np.sum(decision_x) == 0:
+    def _evaluate_repaired(self, decision_x, decision_c):
+        repaired = self.repair_solution(decision_x, decision_c)
+        if not repaired.get("feasible", False):
             return None
 
-        # Parameters
+        x = repaired["x"]
+        c = repaired["c"]
+        open_indices = repaired["open_indices"]
+        station_demands = repaired["station_demands"]
+
         r = config.DISCOUNT_RATE
         n = config.PROJECT_YEARS
         crf = (r * (1 + r)**n) / ((1 + r)**n - 1)
-        mu = config.AVG_SERVICE_RATE
-        min_piles = config.MIN_PILES_PER_STATION
 
-        # Identify Open Stations
-        open_indices = np.where(decision_x == 1)[0]
-        
-        # --- Assignment & Repair Logic (Must match evaluate) ---
-        station_demands = {idx: 0 for idx in open_indices}
-        
-        # Assign Demand
+        total_travel_time = 0.0
+        total_wait_time = 0.0
+        total_energy_kwh = 0.0
         for i in range(self.n_demands):
-            d_vec = self.dist_matrix[i, :] 
-            d_open = d_vec[open_indices]
-            closest_local_idx = np.argmin(d_open)
-            closest_global_idx = open_indices[closest_local_idx]
-            station_demands[closest_global_idx] += self.lambdas[i]
-            
-        # Repair Capacities
-        decision_c_repaired = decision_c.copy()
-        
-        for idx in open_indices:
-            lam = station_demands[idx]
-            c_current = decision_c_repaired[idx]
-            
-            c_stability = int(np.floor(lam / mu)) + 1
-            c_required = max(c_stability, min_piles)
-            
-            if c_current < c_required:
-                c_current = c_required
-            if c_current > config.MAX_PILES_PER_STATION:
-                c_current = config.MAX_PILES_PER_STATION
-            
-            decision_c_repaired[idx] = c_current
-
-        # --- Calculate Detailed Metrics ---
-        total_travel_time = 0
-        total_wait_time = 0
-        total_energy_kwh = 0
-        
-        # Travel Time
-        for i in range(self.n_demands):
-            d_vec = self.dist_matrix[i, :] 
-            d_open = d_vec[open_indices]
-            closest_local_idx = np.argmin(d_open)
-            closest_global_idx = open_indices[closest_local_idx]
-            time_min = self.time_matrix[i, closest_global_idx]
-            
             arrival_rate = self.lambdas[i]
-            cars_per_day = arrival_rate * 24 
-            
-            total_travel_time += cars_per_day * (time_min / 60.0)
+            cars_per_day = arrival_rate * 24
+            total_travel_time += cars_per_day * (repaired["assignment_times"][i] / 60.0)
             total_energy_kwh += cars_per_day * 30
-            
-        # Wait Time
+
+        station_waits = {}
+        station_utilization = {}
         for idx in open_indices:
             lam = station_demands[idx]
-            c = decision_c_repaired[idx]
-            wait_h = calculate_waiting_time(lam, mu, c)
-            
-            # If unstable, wait_h is 9999. Use large but valid number for display or keep as is?
-            # Report raw value.
-            
+            n_piles = c[idx]
+            wait_h = calculate_waiting_time(lam, config.AVG_SERVICE_RATE, n_piles)
+            station_waits[idx] = wait_h
+            station_utilization[idx] = lam / (n_piles * config.AVG_SERVICE_RATE) if n_piles > 0 else np.inf
             cars_served_day = lam * 24
             total_wait_time += cars_served_day * wait_h
 
-        # Averages
-        total_daily_cars = self.lambdas.sum() * 24
-        avg_wait_time_h = total_wait_time / total_daily_cars if total_daily_cars > 0 else 0
-        avg_travel_time_h = total_travel_time / total_daily_cars if total_daily_cars > 0 else 0
-
-        # --- One-time CAPEX Decomposition (使用 repair 后的 c) ---
         capex_land = 0.0
         capex_grid = 0.0
         capex_equip = 0.0
@@ -294,7 +212,7 @@ class OptimizationModel:
         opex_maint_annual = 0.0
 
         for idx in open_indices:
-            n_p = decision_c_repaired[idx]
+            n_p = c[idx]
             land = n_p * config.LAND_AREA_PER_PILE * config.LAND_COST_PUBLIC_FACILITY
             grid = config.HV_PACKAGE_COST_PER_STATION + config.AVG_GRID_DISTANCE * config.CABLE_COST_PER_METER
             equip = n_p * config.CHARGER_COST_PER_PILE
@@ -310,22 +228,89 @@ class OptimizationModel:
 
         capex_total = capex_land + capex_grid + capex_equip + capex_civil
         capex_net = capex_total - subsidy_total
+        total_capex_annualized = capex_total * crf
+        total_subsidy_annual = subsidy_total * crf
+        z1 = total_capex_annualized + opex_maint_annual - total_subsidy_annual
+        z2 = total_travel_time + total_wait_time
 
-        return {
+        total_daily_cars = self.lambdas.sum() * 24
+        repaired.update({
+            "Z1": z1,
+            "Z2": z2,
             "total_travel_time_hours": total_travel_time,
             "total_wait_time_hours": total_wait_time,
-            "avg_wait_time_minutes": avg_wait_time_h * 60,
-            "avg_travel_time_minutes": avg_travel_time_h * 60,
-            "repaired_c": decision_c_repaired,
-            # 一次性 CAPEX 拆解
+            "avg_wait_time_minutes": (total_wait_time / total_daily_cars) * 60 if total_daily_cars > 0 else 0,
+            "avg_travel_time_minutes": (total_travel_time / total_daily_cars) * 60 if total_daily_cars > 0 else 0,
+            "station_waits": station_waits,
+            "station_utilization": station_utilization,
             "capex_land": capex_land,
             "capex_grid": capex_grid,
             "capex_equip": capex_equip,
             "capex_civil": capex_civil,
             "capex_total": capex_total,
             "subsidy_total": subsidy_total,
-            "capex_net": capex_net,            # 一次性净投资 = 总CAPEX - 建设补贴
+            "capex_net": capex_net,
             "opex_maint_annual": opex_maint_annual,
+        })
+        return repaired
+
+    def evaluate(self, decision_x, decision_c):
+        """
+        Evaluate Z1 and Z2 for a given solution.
+
+        Args:
+            decision_x (np.array): Binary array of length M (1 if station open, 0 else).
+            decision_c (np.array): Integer array of length M (number of piles).
+
+        Returns:
+            tuple: (Z1, Z2)
+                   Z1: Total Economic Cost (RMB)
+                   Z2: Total Time Cost (Hours) - includes travel + wait
+        """
+        result = self._evaluate_repaired(decision_x, decision_c)
+        if result is None:
+            return 1e15, 1e15
+
+        decision_x[:] = result["x"]
+        decision_c[:] = result["c"]
+        return result["Z1"], result["Z2"]
+
+    def evaluate_detailed(self, decision_x, decision_c):
+        """
+        Evaluate and return detailed metrics for a given solution.
+        Returns a dictionary with Z1, Z2, total_wait, avg_wait, etc.
+        """
+        result = self._evaluate_repaired(decision_x, decision_c)
+        if result is None:
+            return None
+
+        return {
+            "total_travel_time_hours": result["total_travel_time_hours"],
+            "total_wait_time_hours": result["total_wait_time_hours"],
+            "avg_wait_time_minutes": result["avg_wait_time_minutes"],
+            "avg_travel_time_minutes": result["avg_travel_time_minutes"],
+            "repaired_x": result["x"],
+            "repaired_c": result["c"],
+            "assignments": result["assignments"],
+            "assignment_distances": result["assignment_distances"],
+            "coverage_ok": result["coverage_ok"],
+            "coverage_repairs": result["coverage_repairs"],
+            "data_radius_exceptions": result["data_radius_exceptions"],
+            "data_radius_repairs": result["data_radius_repairs"],
+            "wait_repairs": result["wait_repairs"],
+            "max_station_wait_minutes": result["max_station_wait_hours"] * 60,
+            "station_waits": result["station_waits"],
+            "station_utilization": result["station_utilization"],
+            "station_demands": result["station_demands"],
+            # 一次性 CAPEX 拆解
+            "capex_land": result["capex_land"],
+            "capex_grid": result["capex_grid"],
+            "capex_equip": result["capex_equip"],
+            "capex_civil": result["capex_civil"],
+            "capex_total": result["capex_total"],
+            "subsidy_total": result["subsidy_total"],
+            "capex_net": result["capex_net"],            # 一次性净投资 = 总CAPEX - 建设补贴
+            "opex_maint_annual": result["opex_maint_annual"],
         }
 
 if __name__ == "__main__":
