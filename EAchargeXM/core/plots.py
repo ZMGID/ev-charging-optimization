@@ -29,7 +29,16 @@ from core import config as cfg
 from core.config import RunConfig, get_amap_key
 from core.objectives import OptimizationModel
 
-plt.rcParams["font.sans-serif"] = ["Heiti TC", "PingFang SC", "Arial Unicode MS", "Songti SC", "SimHei"]
+plt.rcParams["font.sans-serif"] = [
+    # Linux (Debian/Ubuntu with fonts-noto-cjk)
+    "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans SC",
+    # Windows
+    "Microsoft YaHei", "SimHei",
+    # macOS
+    "PingFang SC", "Heiti TC", "Songti SC", "Arial Unicode MS",
+    # Fallback
+    "DejaVu Sans",
+]
 plt.rcParams["axes.unicode_minus"] = False
 sns.set_style("whitegrid", {"font.sans-serif": plt.rcParams["font.sans-serif"]})
 
