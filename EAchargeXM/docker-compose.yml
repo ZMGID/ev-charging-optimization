@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    image: ev-charge-optimizer:latest
+    container_name: ev-charge-optimizer
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      AMAP_KEY: "${AMAP_KEY:-}"
+    volumes:
+      # Persist runs across container restarts so evaluators can revisit
+      # previously computed scenarios.
+      - ./runs:/app/runs

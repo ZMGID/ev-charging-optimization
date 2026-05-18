@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}{{ city_name }} · EV 充电站选址优化{% endblock %}
+
+{% block head_extra %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin="" defer></script>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8" defer></script>
+{% endblock %}
+
+{% block content %}
+<section class="page-head">
+    <div class="page-head-text">
+        <div class="eyebrow">
+            {% if is_custom_run %}自定义运行 · CUSTOM RUN{% else %}默认演示 · DEFAULT DEMO{% endif %}
+        </div>
+        <h1>{{ city_name }} <em>·</em><br>充电站<em>选址-定容</em>优化</h1>
+        <p class="lede" style="margin-top: 18px;">
+            基于 NSGA-II 多目标遗传算法求得的 <strong>Pareto 解集</strong> —
+            横轴 <em>一次性净投资 Z₁</em>,纵轴 <em>系统日总耗时 Z₂</em>。
+            {% if is_custom_run %}<span class="badge">CUSTOM</span>{% else %}<span class="badge muted-badge">DEFAULT</span>{% endif %}
+        </p>
+    </div>
+    <a href="/run/new" class="btn btn-primary btn-cta">使用其他城市/参数 <span class="arrow">→</span></a>
+</section>
+
+<section class="viewer" data-run-id="{{ run_id }}">
+    <!-- Budget filter + solution picker -->
+    <div class="controls panel">
+        <header class="panel-head">
+            <h2 data-num="00 /">控制台</h2>
+            <small>FILTER · PICK</small>
+        </header>
+        <div class="control-row">
+            <label class="control" style="flex: 1;">
+                <span class="control-label">
+                    <span>预算筛选 (一次性净投资 ≤)</span>
+                    <strong id="budget-value">— 万元</strong>
+                </span>
+                <input type="range" id="budget-slider" min="0" max="100" value="100" step="1">
+                <div class="slider-meta">
+                    <span id="budget-min">—</span>
+                    <span id="budget-count">— 个方案</span>
+                    <span id="budget-max">—</span>
+                </div>
+            </label>
+        </div>
+        <div class="control-row">
+            <label class="control">
+                <span class="control-label"><span>方案选择</span></span>
+                <select id="solution-select"></select>
+            </label>
+            <div class="rep-chips" id="rep-chips"></div>
+        </div>
+    </div>
+
+    <!-- Pareto scatter (Plotly) -->
+    <div class="panel chart-panel">
+        <header class="panel-head">
+            <h2 data-num="01 /">Pareto 前沿</h2>
+            <small>TAP TO SELECT</small>
+        </header>
+        <div id="pareto-chart" class="pareto-chart"></div>
+    </div>
+
+    <!-- KPI grid -->
+    <div class="panel">
+        <header class="panel-head">
+            <h2 data-num="02 /" id="kpi-title">方案指标</h2>
+            <small class="muted" id="kpi-subtitle">—</small>
+        </header>
+        <div class="kpi-grid" id="kpi-grid">
+            <!-- filled by JS -->
+        </div>
+        <p class="kpi-foot">
+            参考论文表 5-1:方案 A 平均排队 <strong>0.04 分钟</strong>,
+            C <strong>0.27 分钟</strong>,B <strong>4.21 分钟</strong>
+            — M/M/c 在低利用率 ρ&lt;0.5 时等待几乎为零。
+        </p>
+    </div>
+
+    <!-- Map -->
+    <div class="panel">
+        <header class="panel-head">
+            <h2 data-num="03 /">选址网络</h2>
+            <small class="muted">
+                <span class="legend-dot dot-station"></span> 站点
+                <span class="legend-dot dot-demand" style="margin-left:10px;"></span> 需求
+                <span class="legend-line" style="margin-left:10px;"></span> 分配
+            </small>
+        </header>
+        <div id="map" class="map-canvas"></div>
+    </div>
+
+    <!-- Static images (论文标准图) -->
+    <div class="panel">
+        <header class="panel-head">
+            <h2 data-num="04 /">标准图(论文输出)</h2>
+            <small>SERVER-RENDERED</small>
+        </header>
+        <div class="static-figures">
+            <figure>
+                <img src="{{ demo_pareto_url }}" alt="Pareto Front" loading="lazy">
+                <figcaption>01 — Pareto 前沿 + 5 个代表方案</figcaption>
+            </figure>
+            <figure>
+                <img src="{{ demo_layout_url }}" alt="Solution C Layout" loading="lazy">
+                <figcaption>02 — 均衡折中方案 C 选址布局</figcaption>
+            </figure>
+        </div>
+    </div>
+
+    <!-- Methodology / downloads -->
+    <details class="panel methodology-panel">
+        <summary>方法概览 &amp; 下载</summary>
+        <ol>
+            <li><strong>数据采集</strong> · 高德 POI 网格化抓取</li>
+            <li><strong>聚类与抽稀</strong> · K-Means + 500 m 互斥</li>
+            <li><strong>OD 矩阵</strong> · 高德距离 API(真实路网)</li>
+            <li><strong>双目标</strong> · Z₁ 一次性净投资,Z₂ 行驶+M/M/c 排队</li>
+            <li><strong>NSGA-II</strong> · 自实现,等待时间 ≤ 15 min 约束修复</li>
+        </ol>
+        <ul class="download-list">
+            <li><a href="/file/{{ run_id }}/results/pareto_solutions.csv"><span>Pareto 解集 CSV</span></a></li>
+            <li><a href="/file/{{ run_id }}/results/representative_solutions.csv"><span>5 个代表方案 CSV</span></a></li>
+            <li><a href="/file/{{ run_id }}/results/pareto_diagnostics.csv"><span>每解诊断 CSV</span></a></li>
+        </ul>
+    </details>
+</section>
+
+<script src="/static/js/viewer.js" defer></script>
+{% endblock %}

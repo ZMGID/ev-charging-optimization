@@ -1,0 +1,31 @@
+<div class="progress-card">
+    <div class="progress-header">
+        <span class="stage-pill stage-{{ state.stage }}">{{ state.stage }}</span>
+        <span class="progress-pct">{{ "%.1f" | format(state.percent * 100) }}%</span>
+    </div>
+    <div class="progress-bar">
+        <div class="progress-fill" style="width: {{ state.percent * 100 }}%"></div>
+    </div>
+    <p class="progress-step">{{ state.step }}</p>
+
+    <ol class="stage-list">
+        {% for key, name in [("collect", "采集 POI"), ("cluster", "聚类与抽稀"), ("od", "OD 矩阵"),
+                              ("standardize", "数据标准化"), ("solve", "NSGA-II"), ("plot", "可视化")] %}
+        <li class="
+            {% if state.stage == key %}active
+            {% elif state.percent > 0 and ['collect','cluster','od','standardize','solve','plot'].index(key) < ['collect','cluster','od','standardize','solve','plot'].index(state.stage) %}done
+            {% endif %}">
+            {{ name }}
+        </li>
+        {% endfor %}
+    </ol>
+
+    {% if state.error %}
+    <div class="alert alert-error">
+        <strong>运行失败:</strong>
+        <pre>{{ state.error }}</pre>
+    </div>
+    {% endif %}
+</div>
+
+{% include "_file_tree.html" %}

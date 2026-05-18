@@ -1,0 +1,41 @@
+<div hx-trigger="none">
+    {% if state.error %}
+    <div class="alert alert-error">
+        <strong>运行失败:</strong>
+        <pre>{{ state.error }}</pre>
+        <p style="margin-top:14px;"><a href="/run/new" class="btn btn-primary">重试 <span class="arrow">→</span></a></p>
+    </div>
+    {% include "_file_tree.html" %}
+    {% else %}
+    <div class="alert alert-success">
+        <strong>运行完成。</strong> 耗时 {{ "%.0f" | format((state.finished_at or 0) - state.started_at) }} 秒。
+    </div>
+
+    <p style="margin: 18px 0 26px; display: flex; flex-wrap: wrap; gap: 10px;">
+        <a href="/view/{{ state.job_id }}" class="btn btn-primary">打开交互视图 <span class="arrow">→</span></a>
+        <a href="/file/{{ state.job_id }}/results/pareto_solutions.csv" class="btn btn-ghost">下载 Pareto 解集</a>
+    </p>
+
+    <div class="panel">
+        <header class="panel-head">
+            <h2 data-num="01 /">Pareto 前沿</h2>
+            <small>SERVER-RENDERED</small>
+        </header>
+        <div class="figure-card">
+            <img src="/file/{{ state.job_id }}/figures/pareto_front.png" alt="Pareto Front">
+        </div>
+    </div>
+
+    <div class="panel">
+        <header class="panel-head">
+            <h2 data-num="02 /">均衡折中方案 C</h2>
+            <small>Pareto 解 #{{ state.solution_c_idx }}</small>
+        </header>
+        <div class="figure-card">
+            <img src="/file/{{ state.job_id }}/figures/solution_c_layout.png" alt="Solution C Layout">
+        </div>
+    </div>
+
+    {% include "_file_tree.html" %}
+    {% endif %}
+</div>

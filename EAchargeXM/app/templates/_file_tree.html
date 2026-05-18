@@ -1,0 +1,27 @@
+{% if file_sections %}
+<div class="file-tree panel">
+    <header class="panel-head">
+        <h2 data-num="◢">运行产物</h2>
+        <small>实时刷新 · 点击下载</small>
+    </header>
+    {% for section in file_sections %}
+    <details class="file-section" open>
+        <summary>
+            <span class="section-label">{{ section.label }}</span>
+            <span class="section-count">{{ section.files|length }} 个文件</span>
+        </summary>
+        <ul class="file-list">
+            {% for f in section.files %}
+            <li class="file-item">
+                <a href="{{ f.rel_url }}" class="file-name" target="_blank" rel="noopener">
+                    <span class="file-icon">{% if f.name.endswith('.png') %}▦{% elif f.name.endswith('.csv') %}≡{% else %}•{% endif %}</span>
+                    <span class="file-text">{{ f.name }}</span>
+                </a>
+                <span class="file-size">{{ f.size }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+    </details>
+    {% endfor %}
+</div>
+{% endif %}

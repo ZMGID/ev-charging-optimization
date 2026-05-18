@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}EV 充电站选址优化{% endblock %}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT,WONK@0,9..144,400..700,0..100,0..1;1,9..144,400..700,0..100,0..1&family=Inter+Tight:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Serif+SC:wght@400;500;600;700&display=swap">
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script src="https://unpkg.com/htmx.org@1.9.10" defer></script>
+    {% block head_extra %}{% endblock %}
+</head>
+<body>
+    <header class="topbar">
+        <div class="container topbar-inner">
+            <a href="/" class="brand">
+                <span class="brand-icon">EV</span>
+                <span>
+                    <span class="brand-text">Charge Optimizer</span>
+                    <span class="brand-sub">/ NSGA-II · M/M/c</span>
+                </span>
+            </a>
+            <nav>
+                <a href="/" class="nav-link">演示</a>
+                <a href="/run/new" class="nav-link primary">新建运行</a>
+                <a href="/settings" class="nav-link icon" aria-label="设置" title="设置">⚙</a>
+            </nav>
+        </div>
+    </header>
+
+    <main class="container main-content">
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="footer">
+        <div class="container">
+            <span>面向"碳中和" · 电动汽车充电站选址-定容优化模型</span>
+            <span class="foot-mark">— 论文 · 2026</span>
+        </div>
+    </footer>
+</body>
+</html>

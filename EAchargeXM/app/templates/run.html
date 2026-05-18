@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}运行 {{ state.job_id }} · EV 充电站选址优化{% endblock %}
+
+{% block content %}
+<section class="run-page">
+    <div class="eyebrow" style="font-family: var(--mono); font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 14px; display: flex; align-items: center; gap: 12px;">
+        <span style="width:28px;height:1px;background:var(--ink);"></span>
+        运行 · RUN · <code>{{ state.job_id }}</code>
+    </div>
+    <h1 style="font-family: var(--serif); font-size: clamp(28px, 4.5vw, 44px); font-weight: 500; letter-spacing: -0.025em; margin: 0;">{{ state.config.city_name }} <em style="font-style: italic; color: var(--ink-2); font-weight: 400;">/ 管道执行</em></h1>
+    <p class="muted">
+        中心 {{ state.config.center_keyword }} · {{ state.config.center_location }} &nbsp;//&nbsp;
+        研究区 {{ state.config.study_area_side_km }} km &nbsp;//&nbsp;
+        日需求 {{ state.config.total_ev_flow }} 次/天 &nbsp;//&nbsp;
+        NSGA-II pop {{ state.config.pop_size }} × gen {{ state.config.n_gen }}
+    </p>
+
+    <div id="run-content"
+         hx-get="/run/{{ state.job_id }}/partial"
+         hx-trigger="load, every 800ms"
+         hx-swap="innerHTML">
+        <p class="muted">加载中...</p>
+    </div>
+</section>
+
+<script>
+// Smooth-progress bridge.
+//
+// HTMX innerHTML-swaps the whole panel every 2s, which destroys the
+// .progress-fill element — CSS transitions on width would reset to 0
+// on every poll and never animate. Instead we:
+//
+//   1. Remember the most recent percent in JS (lastPct).
+//   2. After each swap, read the new target percent from the partial,
+//      then animate from lastPct → target with requestAnimationFrame.
+//
+// The shimmer overlay (.progress-fill::after) keeps moving regardless.
+(function () {
+    let lastPct = 0;
+    let animId = null;
+
+    function animateTo(targetPct) {
+        cancelAnimationFrame(animId);
+        const fill = document.querySelector('.progress-fill');
+        if (!fill) return;
+        const start = lastPct;
+        const end = targetPct;
+        if (Math.abs(end - start) < 0.001) {
+            fill.style.width = (end * 100) + '%';
+            lastPct = end;
+            return;
+        }
+        const t0 = performance.now();
+        const dur = 700;
+        function step(now) {
+            const t = Math.min((now - t0) / dur, 1);
+            // ease-out cubic
+            const eased = 1 - Math.pow(1 - t, 3);
+            const cur = start + (end - start) * eased;
+            fill.style.width = (cur * 100) + '%';
+            if (t < 1) {
+                animId = requestAnimationFrame(step);
+            } else {
+                lastPct = end;
+            }
+        }
+        animId = requestAnimationFrame(step);
+    }
+
+    document.body.addEventListener('htmx:afterSwap', (e) => {
+        if (e.target.id !== 'run-content') return;
+        const fill = e.target.querySelector('.progress-fill');
+        if (!fill) return;
+        // The server-rendered inline width is our target.
+        const m = fill.style.width.match(/([\d.]+)%/);
+        if (!m) return;
+        const target = parseFloat(m[1]) / 100;
+        // Start the animated fill from lastPct, not 0.
+        fill.style.width = (lastPct * 100) + '%';
+        // Disable the CSS transition; JS owns the width now.
+        fill.style.transition = 'none';
+        // Let layout settle, then animate.
+        requestAnimationFrame(() => animateTo(target));
+    });
+})();
+</script>
+{% endblock %}

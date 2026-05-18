@@ -1,0 +1,287 @@
+{% extends "base.html" %}
+{% block title %}新建运行 · EV 充电站选址优化{% endblock %}
+
+{% block content %}
+<section class="form-section">
+    <div class="eyebrow" style="font-family: var(--mono); font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 14px; display: flex; align-items: center; gap: 12px;">
+        <span style="width:28px;height:1px;background:var(--ink);"></span>
+        新建运行 · NEW RUN
+    </div>
+    <h1>配置参数<em style="font-style: italic; color: var(--ink-2); font-weight: 400;">,启动管道</em></h1>
+    <p class="lede" style="margin-top: 14px; font-family: var(--serif); font-size: 16px; color: var(--ink-2); max-width: 64ch;">
+        最少填 <strong>4 项</strong>(城市、地点、坐标、研究区边长)即可启动。
+        其他参数沿用论文基准值,可在「高级」里调整。
+        管道:高德 POI → K-Means 聚类 → OD 矩阵 → NSGA-II → 可视化,
+        约需 <strong>5–15 分钟</strong>。
+    </p>
+
+    {% if not amap_key_set %}
+    <div class="alert alert-warn">
+        <strong>未检测到 AMAP_KEY。</strong>请在服务端 <code>.env</code> 或环境变量
+        设置 <code>AMAP_KEY=&lt;your-key&gt;</code>,否则数据采集会失败。
+    </div>
+    {% endif %}
+
+    <div class="preset-bar">
+        <span class="preset-label">快速预填</span>
+        <button type="button" class="preset-chip" data-preset="changchun-5km">
+            长春人民广场 · 5×5km
+        </button>
+        <button type="button" class="preset-chip" data-preset="jilin-baseline">
+            吉林市 20×20km · 论文基准
+        </button>
+    </div>
+
+    <form method="post" action="/run/new" class="run-form" id="run-form">
+        <fieldset>
+            <legend>01 / 必填 · 研究区</legend>
+            <div class="field-row">
+                <label>城市名称
+                    <input name="city_name" value="{{ defaults.city_name }}" required>
+                </label>
+                <label>中心地点关键词
+                    <input name="center_keyword" value="{{ defaults.center_keyword }}" required>
+                </label>
+            </div>
+            <div class="field-row">
+                <label>中心点坐标 (经度,纬度)
+                    <input name="center_location" value="{{ defaults.center_location }}"
+                           pattern="^[\d\.]+,[\d\.]+$" required
+                           placeholder="例:126.567908,43.868001">
+                </label>
+                <label>研究区边长 (km)
+                    <input name="study_area_side_km" type="number" step="any" min="5" max="50"
+                           value="{{ defaults.study_area_side_km }}" required>
+                </label>
+            </div>
+            <p class="muted form-tip">
+                网格划分、聚类数 K、服务半径将<strong>根据边长自动推算</strong>;
+                经济参数、排队参数沿用论文表 3-2 / §4.1 基准值。
+            </p>
+        </fieldset>
+
+        <details class="adv-block">
+            <summary>02 / 高级 — 需求模型 §3.3</summary>
+            <p class="adv-desc">
+                日均充电请求总量 <code>Q = (V_c / V_p · E_p · α) · κ_u · P_c</code>,
+                每个因子都可调。默认值对应吉林市基准,<strong>Q ≈ 4076 次/天</strong>。
+            </p>
+            <div class="field-row">
+                <label>V_c · 市机动车保有量 (万辆)
+                    <input name="city_vehicles_wan" type="number" step="any" min="0"
+                           value="{{ defaults.city_vehicles_wan }}">
+                </label>
+                <label>V_p · 省机动车保有量 (万辆)
+                    <input name="province_vehicles_wan" type="number" step="any" min="0"
+                           value="{{ defaults.province_vehicles_wan }}">
+                </label>
+                <label>E_p · 省 EV 保有量 (万辆)
+                    <input name="province_ev_wan" type="number" step="any" min="0"
+                           value="{{ defaults.province_ev_wan }}">
+                </label>
+            </div>
+            <div class="field-row">
+                <label>α · 高寒折减系数
+                    <input name="cold_adjustment_alpha" type="number" step="any" min="0.1" max="2"
+                           value="{{ defaults.cold_adjustment_alpha }}">
+                    <small class="hint">寒区取 0.4–0.6;非寒区 1.0</small>
+                </label>
+                <label>κ_u · 城镇化率
+                    <input name="urbanization_ratio_kappa" type="number" step="any" min="0.1" max="1"
+                           value="{{ defaults.urbanization_ratio_kappa }}">
+                </label>
+                <label>P_c · 日均充电概率
+                    <input name="daily_charge_prob" type="number" step="any" min="0.05" max="1"
+                           value="{{ defaults.daily_charge_prob }}">
+                </label>
+            </div>
+        </details>
+
+        <details class="adv-block">
+            <summary>03 / 高级 — 经济参数 表 3-2 LCC</summary>
+            <div class="field-row">
+                <label>贴现率 r
+                    <input name="discount_rate" type="number" step="any" min="0.01" max="0.3"
+                           value="{{ defaults.discount_rate }}">
+                </label>
+                <label>项目年限 n (年)
+                    <input name="project_years" type="number" min="3" max="30"
+                           value="{{ defaults.project_years }}">
+                </label>
+                <label>单桩功率 (kW)
+                    <input name="avg_power_per_pile_kw" type="number" step="any" min="30" max="600"
+                           value="{{ defaults.avg_power_per_pile_kw }}">
+                </label>
+            </div>
+            <div class="field-row">
+                <label>土地基准地价 (元/m²)
+                    <input name="land_cost_per_m2" type="number" step="any" min="0"
+                           value="{{ defaults.land_cost_per_m2 }}">
+                </label>
+                <label>单桩占地 (m²)
+                    <input name="land_area_per_pile" type="number" step="any" min="10" max="80"
+                           value="{{ defaults.land_area_per_pile }}">
+                </label>
+                <label>单桩设备价 (元)
+                    <input name="charger_cost_per_pile" type="number" step="any" min="0"
+                           value="{{ defaults.charger_cost_per_pile }}">
+                </label>
+            </div>
+            <div class="field-row">
+                <label>站内高压总包 (元/站)
+                    <input name="hv_package_per_station" type="number" step="any" min="0"
+                           value="{{ defaults.hv_package_per_station }}">
+                </label>
+                <label>电缆单价 (元/m)
+                    <input name="cable_cost_per_meter" type="number" step="any" min="0"
+                           value="{{ defaults.cable_cost_per_meter }}">
+                </label>
+                <label>电网接入距离 (m)
+                    <input name="avg_grid_distance_m" type="number" step="any" min="0"
+                           value="{{ defaults.avg_grid_distance_m }}">
+                </label>
+            </div>
+            <div class="field-row">
+                <label>单桩土建 (元)
+                    <input name="civil_cost_per_pile" type="number" step="any" min="0"
+                           value="{{ defaults.civil_cost_per_pile }}">
+                </label>
+                <label>维护率 θ_m
+                    <input name="maintenance_rate" type="number" step="any" min="0" max="0.3"
+                           value="{{ defaults.maintenance_rate }}">
+                </label>
+                <label>建设补贴 (元/kW)
+                    <input name="subsidy_per_kw" type="number" step="any" min="0"
+                           value="{{ defaults.subsidy_per_kw }}">
+                </label>
+            </div>
+        </details>
+
+        <details class="adv-block">
+            <summary>04 / 高级 — 排队模型 §4.1 M/M/c</summary>
+            <div class="field-row">
+                <label>服务率 μ (辆/小时/桩)
+                    <input name="avg_service_rate" type="number" step="any" min="0.5" max="6"
+                           value="{{ defaults.avg_service_rate }}">
+                    <small class="hint">μ=2 → 平均充电 30 分钟</small>
+                </label>
+                <label>等待时间上限 (分钟)
+                    <input name="max_wait_minutes" type="number" min="5" max="60"
+                           value="{{ defaults.max_wait_minutes }}">
+                </label>
+            </div>
+            <div class="field-row">
+                <label>单站最少桩数
+                    <input name="min_piles_per_station" type="number" min="1" max="20"
+                           value="{{ defaults.min_piles_per_station }}">
+                </label>
+                <label>单站最多桩数
+                    <input name="max_piles_per_station" type="number" min="5" max="60"
+                           value="{{ defaults.max_piles_per_station }}">
+                </label>
+            </div>
+        </details>
+
+        <details class="adv-block">
+            <summary>05 / 高级 — NSGA-II 算法</summary>
+            <div class="field-row">
+                <label>种群规模
+                    <input name="pop_size" type="number" min="40" max="400"
+                           value="{{ defaults.pop_size }}">
+                </label>
+                <label>迭代代数
+                    <input name="n_gen" type="number" min="20" max="200"
+                           value="{{ defaults.n_gen }}">
+                </label>
+                <label>随机种子
+                    <input name="seed" type="number" value="{{ defaults.seed }}">
+                </label>
+            </div>
+        </details>
+
+        <details class="adv-block">
+            <summary>06 / 高级 — POI 关键词</summary>
+            <div class="field-row">
+                <label>需求 POI 关键词
+                    <input name="demand_keywords" value="{{ defaults.demand_keywords }}">
+                    <small class="hint">用 | 分隔</small>
+                </label>
+                <label>候选站点 POI 关键词
+                    <input name="candidate_keywords" value="{{ defaults.candidate_keywords }}">
+                </label>
+            </div>
+        </details>
+
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">启动运行 <span class="arrow">→</span></button>
+            <a href="/" class="btn btn-ghost">取消</a>
+        </div>
+    </form>
+</section>
+
+<script>
+(function () {
+    // Preset definitions — each maps form input names to values. Anything
+    // not listed is left at the server-rendered default.
+    //
+    // Important: presets stay CONSERVATIVE — they only touch the four
+    // identity fields (city / center / coords / side) plus NSGA-II size.
+    // Demand factors (V_c / α / κ_u / P_c) are NOT overridden, so a small
+    // study area cannot accidentally inherit a metropolis-scale demand
+    // that would make the M/M/c model infeasible everywhere.
+    const PRESETS = {
+        // Quick smoke-test: small Northeast city center, ~30 candidates,
+        // NSGA-II shrunk so the whole pipeline finishes in ~2 min.
+        // Demand factors stay at the thesis baseline (V_c=79.8 → Q≈4076)
+        // which is *generous* for a 5×5 km cell — but the budget repair
+        // still has room to find feasible solutions.
+        'changchun-5km': {
+            city_name: '长春',
+            center_keyword: '人民广场',
+            center_location: '125.324700,43.886907',
+            study_area_side_km: 5,
+            // small instance → smaller NSGA-II
+            pop_size: 60,
+            n_gen: 30,
+        },
+        // Restore thesis baseline for Jilin City
+        'jilin-baseline': {
+            city_name: '吉林市',
+            center_keyword: '吉林大街',
+            center_location: '126.567908,43.868001',
+            study_area_side_km: 20,
+            pop_size: 150,
+            n_gen: 80,
+        },
+    };
+
+    const form = document.getElementById('run-form');
+    if (!form) return;
+
+    function applyPreset(preset) {
+        Object.entries(preset).forEach(([name, value]) => {
+            const el = form.querySelector(`[name="${name}"]`);
+            if (!el) return;
+            el.value = value;
+            // Visual cue — flash the field briefly
+            el.classList.add('field-flash');
+            setTimeout(() => el.classList.remove('field-flash'), 900);
+        });
+        // Auto-expand the demand-model section so 评委 can see what changed
+        const demandSection = form.querySelector('.adv-block');
+        if (demandSection) demandSection.open = true;
+    }
+
+    document.querySelectorAll('.preset-chip').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const key = btn.dataset.preset;
+            const preset = PRESETS[key];
+            if (preset) applyPreset(preset);
+            // Highlight the active chip
+            document.querySelectorAll('.preset-chip').forEach((b) =>
+                b.classList.toggle('is-active', b === btn));
+        });
+    });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}设置 · EV 充电站选址优化{% endblock %}
+
+{% block content %}
+<section class="form-section">
+    <div class="eyebrow" style="font-family: var(--mono); font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 14px; display: flex; align-items: center; gap: 12px;">
+        <span style="width:28px;height:1px;background:var(--ink);"></span>
+        设置 · SETTINGS
+    </div>
+    <h1>API <em style="font-style: italic; color: var(--ink-2); font-weight: 400;">凭证</em></h1>
+
+    {% if saved %}
+    <div class="alert alert-success"><strong>已保存。</strong></div>
+    {% endif %}
+
+    <form method="post" action="/settings" class="run-form">
+        <fieldset>
+            <legend>01 / 高德 API Key</legend>
+
+            <p class="muted" style="margin: 6px 0 18px; font-family: var(--serif); font-size: 14.5px; line-height: 1.55; color: var(--ink-2);">
+                用于 POI 采集、OD 路径与静态地图。
+                {% if user_key %}
+                当前使用 <strong>用户配置</strong> 的 Key。
+                {% elif env_key_present %}
+                当前使用 <code>.env</code> 里的 Key。留空保存即回退到 <code>.env</code>。
+                {% else %}
+                <strong>未配置</strong>,数据采集会失败。
+                {% endif %}
+                到 <a href="https://lbs.amap.com/" target="_blank" rel="noopener">lbs.amap.com</a> 申请「Web 服务」类型 Key(个人免费额度足够答辩演示)。
+            </p>
+
+            <label>
+                AMap Key
+                <input name="amap_key" type="text"
+                       value="{{ user_key }}"
+                       placeholder="{% if env_key_present and not user_key %}使用 .env 中的 Key{% else %}粘贴你的 Key{% endif %}"
+                       autocomplete="off" spellcheck="false">
+                <small class="hint">明文存储于 <code>runs/.settings.json</code>。留空保存 = 清除用户覆盖,回退到 <code>.env</code>。</small>
+            </label>
+
+            {% if current_key %}
+            <p class="muted" style="margin-top: 16px; font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.04em;">
+                CURRENT &nbsp;→&nbsp; <code>{{ current_key }}</code>
+            </p>
+            {% endif %}
+        </fieldset>
+
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">保存 <span class="arrow">→</span></button>
+            <a href="/" class="btn btn-ghost">返回首页</a>
+        </div>
+    </form>
+</section>
+{% endblock %}
